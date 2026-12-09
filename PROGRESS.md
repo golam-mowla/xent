@@ -434,3 +434,14 @@
 - **Rust Backend & Two-Node HTTPS/TLS E2E (`cargo test`)**: All 15 unit tests + live two-node E2E suite passed with zero warnings.
 - **Live Multi-Instance Desktop Verification**: Spawned two simultaneous `xent.exe` processes (`--instance e2e_node1 --port 53320` and `--instance e2e_node2 --port 53321`), verified `/api/ping`, `/api/info`, `/api/discovery/hello`, and `/api/message`.
 - **Android Kotlin JVM Tests & APK Build (`gradle testDebugUnitTest assembleDebug`)**: All protocol tests passed and debug APK built cleanly for Android SDK 34.
+
+---
+
+## Phase 18 (v0.3.0): Android Icon Fix, Share Sheet, Foreground Service, MediaStore Downloads & Desktop Maturity Polish (Completed)
+
+### What Works
+- **Android Safe-Zone Launcher & Notification Icons**: Re-rendered all `mdpi..xxxhdpi` adaptive icon foreground layers within the 66% safe circle (`ic_launcher_foreground.png`) on a crisp `#FFFFFF` backdrop (`ic_launcher_round.xml`, `ic_launcher.png`), plus monochrome status-bar vector `ic_stat_xent.xml`.
+- **Android System Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`)**: Share images, files, folders, or text directly to Xent from other Android apps cleanly into Send Files or quick peer picker.
+- **Foreground LAN Service (`XentForegroundService`)**: Shared `XentRuntime` singleton keeps LAN HTTP/UDP reachable in background with toggleable persistent notification and Stop action.
+- **Android Rich Chat & Transfers**: Inline image thumbnails + fullscreen lightbox, `Today`/`Yesterday` date dividers, 5-emoji reactions (`👍 ❤️ 🔥 😂 🎉`), chat overflow menu (`Favorite`, `Rename`, `Copy IP`, `Clear Chat`), public `MediaStore.Downloads` (`Downloads/Xent`) mirroring, transfer ETA readouts, Retry, and Share buttons, plus local LAN IP diagnostics.
+- **Desktop Maturity Upgrades**: Native `--minimized` system tray startup flag (`start_minimized`), and **Export Chat Transcript** (`.txt` via `export_chat_history`) directly from the chat header.

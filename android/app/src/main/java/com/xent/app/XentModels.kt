@@ -40,6 +40,7 @@ data class XentSettings(
     val autoAcceptFavorites: Boolean = true,
     val discoveryEnabled: Boolean = true,
     val soundEnabled: Boolean = true,
+    val backgroundService: Boolean = true,
     val favoritePeers: List<String> = emptyList(),
     val blockedPeers: List<String> = emptyList(),
     val peerNicknames: Map<String, String> = emptyMap(),
@@ -57,6 +58,7 @@ data class XentSettings(
         put("auto_accept_favorites", autoAcceptFavorites)
         put("discovery_enabled", discoveryEnabled)
         put("sound_enabled", soundEnabled)
+        put("background_service", backgroundService)
         put("favorite_peers", JSONArray(favoritePeers))
         put("blocked_peers", JSONArray(blockedPeers))
         put("peer_nicknames", JSONObject(peerNicknames))
@@ -93,6 +95,7 @@ data class XentSettings(
                 autoAcceptFavorites = obj.optBoolean("auto_accept_favorites", true),
                 discoveryEnabled = obj.optBoolean("discovery_enabled", true),
                 soundEnabled = obj.optBoolean("sound_enabled", true),
+                backgroundService = obj.optBoolean("background_service", true),
                 favoritePeers = favs.distinct(),
                 blockedPeers = blocked.distinct(),
                 peerNicknames = nicks,
@@ -356,8 +359,22 @@ object XentFormat {
         return fmt.format(Date(ms))
     }
 
+    fun formatEta(transferred: Long, total: Long, speedMbps: Double): String {
+        if (speedMbps <= 0.01 || total <= transferred) return ""
+        val remainingMb = (total - transferred).toDouble() / 1_048_576.0
+        val secs = (remainingMb / speedMbps).toInt().coerceAtLeast(1)
+        return if (secs < 60) "${secs}s left" else "${secs / 60}m ${secs % 60}s left"
+    }
+
     fun formatDateHeader(ms: Long): String {
-        val fmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-        return fmt.format(Date(ms))
+        val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val today = dayFmt.format(Date())
+        val yesterday = dayFmt.format(Date(System.currentTimeMillis() - 86_400_000L))
+        val target = dayFmt.format(Date(ms))
+        return when (target) {
+            today -> "Today"
+            yesterday -> "Yesterday"
+            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ms))
+        }
     }
 }

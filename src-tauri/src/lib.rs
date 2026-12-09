@@ -252,7 +252,21 @@ fn set_launch_on_startup(
     cfg.launch_on_startup = enabled;
     let saved = state.update_settings(cfg)?;
     if saved.instance_id == "default" {
-        os_integration::sync_startup_registration(enabled);
+        os_integration::sync_startup_registration(enabled, saved.start_minimized);
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+fn set_start_minimized(
+    state: State<'_, Arc<SettingsState>>,
+    enabled: bool,
+) -> Result<AppSettings, String> {
+    let mut cfg = state.get_settings();
+    cfg.start_minimized = enabled;
+    let saved = state.update_settings(cfg)?;
+    if saved.instance_id == "default" {
+        os_integration::sync_startup_registration(saved.launch_on_startup, enabled);
     }
     Ok(saved)
 }
@@ -288,6 +302,7 @@ pub fn run() {
     let mut instance_override = None;
     let mut port_override = None;
     let mut raw_paths: Vec<String> = Vec::new();
+    let launch_minimized = args.iter().any(|a| a == "--minimized");
 
     let mut i = 1;
     while i < args.len() {
@@ -343,11 +358,18 @@ pub fn run() {
             let mut current_settings = initial_settings.clone();
             if current_settings.instance_id == "default" {
                 let startup_on = current_settings.launch_on_startup;
+                let minimized_on = current_settings.start_minimized;
                 let sendto_on = current_settings.send_to_menu;
                 std::thread::spawn(move || {
-                    os_integration::sync_startup_registration(startup_on);
+                    os_integration::sync_startup_registration(startup_on, minimized_on);
                     os_integration::sync_send_to_shortcut(sendto_on);
                 });
+            }
+            #[cfg(desktop)]
+            if launch_minimized {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
             }
             let cert_for_server = cert_clone.clone();
             let db_for_server = db_for_setup.clone();
@@ -467,8 +489,10 @@ pub fn run() {
             update_settings,
             consume_pending_send_files,
             set_launch_on_startup,
+            set_start_minimized,
             set_send_to_menu,
             set_desktop_notifications,
+            chat::export_chat_history,
             set_presence,
             get_network_diagnostics,
             add_peer_by_ip,

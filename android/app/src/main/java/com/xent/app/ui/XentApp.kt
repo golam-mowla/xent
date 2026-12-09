@@ -48,12 +48,14 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapVert
@@ -96,6 +98,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
@@ -103,9 +107,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.xent.app.AndroidUpdateInfo
 import com.xent.app.BuildConfig
 import com.xent.app.ChatMessage
+import com.xent.app.IncomingShareRequest
 import com.xent.app.PeerInfo
 import com.xent.app.QueuedUploadSource
 import com.xent.app.R
@@ -113,8 +119,11 @@ import com.xent.app.TransferItem
 import com.xent.app.TransferStatus
 import com.xent.app.XentEngine
 import com.xent.app.XentFormat
+import com.xent.app.XentMedia
 import com.xent.app.XentSettings
 import com.xent.app.XentUpdater
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 enum class XentTab { MESSAGES, NEARBY, SEND_FILES, TRANSFERS }
@@ -123,7 +132,11 @@ enum class XentTab { MESSAGES, NEARBY, SEND_FILES, TRANSFERS }
 @Composable
 fun XentAppScreen(
     engine: XentEngine,
-    onOpenReceivedFile: (String) -> String?
+    shareQueue: StateFlow<IncomingShareRequest?> = MutableStateFlow(null),
+    onConsumeShare: () -> Unit = {},
+    onToggleBackgroundService: (Boolean) -> Unit = {},
+    onOpenReceivedFile: (String) -> String?,
+    onShareReceivedFile: (String) -> String? = { null }
 ) {
     val settings by engine.store.settingsFlow.collectAsState()
     val peers by engine.store.peersFlow.collectAsState()
@@ -131,16 +144,35 @@ fun XentAppScreen(
     val transfers by engine.store.transfersFlow.collectAsState()
     val incomingOffer by engine.store.incomingOfferFlow.collectAsState()
     val typingMap by engine.store.typingFlow.collectAsState()
+    val pendingShare by shareQueue.collectAsState()
 
     var currentTab by remember { mutableStateOf(XentTab.MESSAGES) }
     var activePeerId by remember { mutableStateOf<String?>(null) }
     var preselectedRecipientId by remember { mutableStateOf<String?>(null) }
     var queuedFiles by remember { mutableStateOf<List<QueuedUploadSource>>(emptyList()) }
+    var sharedTextPrompt by remember { mutableStateOf<String?>(null) }
+    var lightboxImagePath by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showConnectIp by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pendingShare) {
+        val share = pendingShare ?: return@LaunchedEffect
+        if (share.uris.isNotEmpty()) {
+            val resolved = share.uris.mapNotNull { engine.resolveUriMetadata(it) }
+            if (resolved.isNotEmpty()) {
+                queuedFiles = (queuedFiles + resolved).distinctBy { it.uriString ?: it.id }
+                activePeerId = null
+                currentTab = XentTab.SEND_FILES
+                Toast.makeText(context, "${resolved.size} shared file(s) ready to send", Toast.LENGTH_SHORT).show()
+            }
+        } else if (!share.sharedText.isNullOrBlank()) {
+            sharedTextPrompt = share.sharedText
+        }
+        onConsumeShare()
+    }
 
     val unreadTotal = messages.count { it.isIncoming && !it.isRead }
     val activeTransfersCount = transfers.count { it.status.isActive() }
@@ -316,9 +348,25 @@ fun XentAppScreen(
                         onAcceptTransfer = { engine.respondToOffer(it, true) },
                         onDeclineTransfer = { engine.respondToOffer(it, false) },
                         onOpenFile = { path ->
-                            val err = onOpenReceivedFile(path)
+                            if (XentMedia.isImageFile(path)) {
+                                lightboxImagePath = path
+                            } else {
+                                val err = onOpenReceivedFile(path)
+                                if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onShareFile = { path ->
+                            val err = onShareReceivedFile(path)
                             if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        }
+                        },
+                        onToggleFavorite = {
+                            engine.store.updateSettings { s ->
+                                val fav = if (s.favoritePeers.contains(chatPeerId)) s.favoritePeers - chatPeerId else s.favoritePeers + chatPeerId
+                                s.copy(favoritePeers = fav)
+                            }
+                        },
+                        onRenamePeer = { newNick -> engine.store.setPeerNickname(chatPeerId, newNick) },
+                        onClearChat = { engine.store.clearThread(chatPeerId) }
                     )
                 } else {
                     when (currentTab) {
@@ -394,8 +442,32 @@ fun XentAppScreen(
                             onCancel = { engine.cancelTransfer(it) },
                             onAccept = { engine.respondToOffer(it, true) },
                             onDecline = { engine.respondToOffer(it, false) },
+                            onRetry = { t ->
+                                val path = t.filePath
+                                val srcUri = t.sourceUri
+                                val src = when {
+                                    !path.isNullOrBlank() && java.io.File(path).exists() ->
+                                        QueuedUploadSource(t.transferId, t.fileName, java.io.File(path).length(), localFile = java.io.File(path))
+                                    !srcUri.isNullOrBlank() ->
+                                        QueuedUploadSource(t.transferId, t.fileName, t.fileSize, uriString = srcUri)
+                                    else -> null
+                                }
+                                if (src != null) {
+                                    scope.launch { engine.sendFileRequest(t.receiverId, src) }
+                                } else {
+                                    Toast.makeText(context, "Original file no longer accessible", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onOpenFile = { path ->
-                                val err = onOpenReceivedFile(path)
+                                if (XentMedia.isImageFile(path)) {
+                                    lightboxImagePath = path
+                                } else {
+                                    val err = onOpenReceivedFile(path)
+                                    if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onShareFile = { path ->
+                                val err = onShareReceivedFile(path)
                                 if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                             },
                             onClearCompleted = { engine.store.clearFinishedTransfers() }
@@ -466,7 +538,67 @@ fun XentAppScreen(
                 onSetStatus = { st -> engine.store.updateSettings { it.copy(status = st) } },
                 onToggleAutoAccept = { v -> engine.store.updateSettings { it.copy(autoAcceptFavorites = v) } },
                 onToggleDiscovery = { v -> engine.store.updateSettings { it.copy(discoveryEnabled = v) } },
-                onToggleSound = { v -> engine.store.updateSettings { it.copy(soundEnabled = v) } }
+                onToggleSound = { v -> engine.store.updateSettings { it.copy(soundEnabled = v) } },
+                onToggleBackgroundService = onToggleBackgroundService,
+                onRescan = { engine.rescanNetwork() }
+            )
+        }
+
+        val imgPath = lightboxImagePath
+        if (imgPath != null) {
+            val bmp = remember(imgPath) { XentMedia.loadBitmapThumbnail(imgPath, 1600) }
+            Dialog(onDismissRequest = { lightboxImagePath = null }) {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(10.dp)) {
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Preview",
+                                modifier = Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Text("Unable to preview image")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onShareReceivedFile(imgPath) }) { Text("Share") }
+                            OutlinedButton(onClick = { onOpenReceivedFile(imgPath) }) { Text("Open Externally") }
+                            TextButton(onClick = { lightboxImagePath = null }) { Text("Close") }
+                        }
+                    }
+                }
+            }
+        }
+
+        val sharedTxt = sharedTextPrompt
+        if (sharedTxt != null) {
+            val onlineList = peers.filter { it.online && !settings.blockedPeers.contains(it.deviceId) }
+            AlertDialog(
+                onDismissRequest = { sharedTextPrompt = null },
+                title = { Text("Send Shared Text") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(sharedTxt, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        if (onlineList.isEmpty()) {
+                            Text("No online peers available right now.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            onlineList.forEach { p ->
+                                OutlinedButton(
+                                    onClick = {
+                                        engine.sendMessage(p.deviceId, sharedTxt)
+                                        activePeerId = p.deviceId
+                                        sharedTextPrompt = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Send to ${displayPeerName(p.deviceId, p.alias, settings)}") }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { sharedTextPrompt = null }) { Text("Cancel") }
+                }
             )
         }
     }
@@ -621,7 +753,11 @@ private fun ChatThreadScreen(
     onCancelTransfer: (String) -> Unit,
     onAcceptTransfer: (String) -> Unit,
     onDeclineTransfer: (String) -> Unit,
-    onOpenFile: (String) -> Unit
+    onOpenFile: (String) -> Unit,
+    onShareFile: (String) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRenamePeer: (String) -> Unit,
+    onClearChat: () -> Unit
 ) {
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
@@ -631,6 +767,10 @@ private fun ChatThreadScreen(
     var menuMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editDraft by remember { mutableStateOf("") }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
+    var clearConfirmOpen by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val timeline = remember(messages, transfers, searchQuery) {
@@ -653,6 +793,7 @@ private fun ChatThreadScreen(
 
     val fallbackName = peer?.alias ?: messages.lastOrNull()?.let { if (it.isIncoming) it.senderName else it.receiverName } ?: "Device"
     val displayName = displayPeerName(peerId, fallbackName, settings)
+    val isFav = settings.favoritePeers.contains(peerId)
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -682,6 +823,50 @@ private fun ChatThreadScreen(
                 IconButton(onClick = onPickFilesForPeer) {
                     Icon(Icons.Default.AttachFile, contentDescription = "Send files")
                 }
+                Box {
+                    IconButton(onClick = { overflowOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Remove Favorite" else "Add to Favorites") },
+                            leadingIcon = { Icon(if (isFav) Icons.Default.Star else Icons.Default.StarBorder, null) },
+                            onClick = {
+                                overflowOpen = false
+                                onToggleFavorite()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename Device") },
+                            leadingIcon = { Icon(Icons.Default.Edit, null) },
+                            onClick = {
+                                overflowOpen = false
+                                renameDraft = settings.peerNicknames[peerId] ?: fallbackName
+                                renameOpen = true
+                            }
+                        )
+                        if (peer != null && peer.ip.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Copy IP (${peer.ip}:${peer.port})") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                onClick = {
+                                    overflowOpen = false
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Peer IP", "${peer.ip}:${peer.port}"))
+                                    Toast.makeText(context, "IP copied", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Clear Chat History") },
+                            leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            onClick = {
+                                overflowOpen = false
+                                clearConfirmOpen = true
+                            }
+                        )
+                    }
+                }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
         )
@@ -709,10 +894,32 @@ private fun ChatThreadScreen(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(timeline, key = { it.key }) { entry ->
+            items(timeline.size, key = { timeline[it].key }) { idx ->
+                val entry = timeline[idx]
+                val curDate = XentFormat.formatDateHeader(entry.createdAt)
+                val prevDate = if (idx > 0) XentFormat.formatDateHeader(timeline[idx - 1].createdAt) else ""
+                if (curDate != prevDate) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = curDate,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
                 if (entry is ChatTimelineEntry.Tx) {
                     val t = entry.tx
                     val align = if (t.isIncoming) Alignment.Start else Alignment.End
+                    val previewPath = t.filePath?.takeIf {
+                        (t.status == TransferStatus.COMPLETED || !t.isIncoming) && XentMedia.isImageFile(t.fileName)
+                    }
+                    val thumb = remember(previewPath) { previewPath?.let { XentMedia.loadBitmapThumbnail(it, 480) } }
+
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = align) {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -721,6 +928,19 @@ private fun ChatThreadScreen(
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
+                                if (thumb != null && previewPath != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = t.fileName,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(150.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onOpenFile(previewPath) },
+                                        contentScale = ContentScale.Crop
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
                                 Text(t.fileName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = buildString {
@@ -728,6 +948,8 @@ private fun ChatThreadScreen(
                                         append(" • ${XentFormat.formatBytes(t.transferredBytes)} / ${XentFormat.formatBytes(t.fileSize)}")
                                         if (t.speedMbps > 0.05 && t.status == TransferStatus.TRANSFERRING) {
                                             append(" • %.1f MB/s".format(t.speedMbps))
+                                            val eta = XentFormat.formatEta(t.transferredBytes, t.fileSize, t.speedMbps)
+                                            if (eta.isNotEmpty()) append(" • $eta")
                                         }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -738,7 +960,7 @@ private fun ChatThreadScreen(
                                     LinearProgressIndicator(progress = { t.progressFraction }, modifier = Modifier.fillMaxWidth())
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = t.status.name,
                                         fontSize = 11.sp,
@@ -755,6 +977,7 @@ private fun ChatThreadScreen(
                                         TextButton(onClick = { onResumeTransfer(t.transferId) }) { Text("Resume") }
                                         TextButton(onClick = { onCancelTransfer(t.transferId) }) { Text("Cancel") }
                                     } else if (t.isIncoming && t.status == TransferStatus.COMPLETED && !t.filePath.isNullOrBlank()) {
+                                        TextButton(onClick = { onShareFile(t.filePath) }) { Text("Share") }
                                         TextButton(onClick = { onOpenFile(t.filePath) }) { Text("Open") }
                                     }
                                 }
@@ -852,13 +1075,24 @@ private fun ChatThreadScreen(
                                         menuMessage = null
                                     }
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("React 👍  ❤️  🔥") },
-                                    onClick = {
-                                        onReaction(msg.id, "👍")
-                                        menuMessage = null
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    listOf("👍", "❤️", "🔥", "😂", "🎉").forEach { emoji ->
+                                        Text(
+                                            text = emoji,
+                                            fontSize = 18.sp,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    onReaction(msg.id, emoji)
+                                                    menuMessage = null
+                                                }
+                                                .padding(4.dp)
+                                        )
                                     }
-                                )
+                                }
                                 if (!msg.isIncoming) {
                                     DropdownMenuItem(
                                         text = { Text("Edit") },
@@ -974,6 +1208,51 @@ private fun ChatThreadScreen(
                 )
             }
         }
+    }
+
+    if (renameOpen) {
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename Device") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    placeholder = { Text("Custom local nickname") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onRenamePeer(renameDraft)
+                    renameOpen = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOpen = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (clearConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { clearConfirmOpen = false },
+            title = { Text("Clear Chat History") },
+            text = { Text("Delete all local messages with $displayName?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearChat()
+                        clearConfirmOpen = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = XentColors.BusyRed)
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearConfirmOpen = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (editingMessage != null) {
@@ -1249,7 +1528,9 @@ private fun TransfersScreen(
     onCancel: (String) -> Unit,
     onAccept: (String) -> Unit,
     onDecline: (String) -> Unit,
+    onRetry: (TransferItem) -> Unit,
     onOpenFile: (String) -> Unit,
+    onShareFile: (String) -> Unit,
     onClearCompleted: () -> Unit
 ) {
     var filter by remember { mutableStateOf("all") }
@@ -1308,6 +1589,8 @@ private fun TransfersScreen(
                                             append(" • ${XentFormat.formatBytes(t.transferredBytes)} / ${XentFormat.formatBytes(t.fileSize)}")
                                             if (t.speedMbps > 0.05 && t.status == TransferStatus.TRANSFERRING) {
                                                 append(" • %.1f MB/s".format(t.speedMbps))
+                                                val eta = XentFormat.formatEta(t.transferredBytes, t.fileSize, t.speedMbps)
+                                                if (eta.isNotEmpty()) append(" • $eta")
                                             }
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -1361,6 +1644,18 @@ private fun TransfersScreen(
                                         Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Open")
+                                    }
+                                    OutlinedButton(onClick = { onShareFile(t.filePath) }) {
+                                        Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Share")
+                                    }
+                                }
+                                if (!t.isIncoming && (t.status == TransferStatus.FAILED || t.status == TransferStatus.CANCELLED || t.status == TransferStatus.DECLINED)) {
+                                    OutlinedButton(onClick = { onRetry(t) }) {
+                                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Retry")
                                     }
                                 }
                             }
@@ -1420,7 +1715,9 @@ private fun SettingsDialog(
     onSetStatus: (String) -> Unit,
     onToggleAutoAccept: (Boolean) -> Unit,
     onToggleDiscovery: (Boolean) -> Unit,
-    onToggleSound: (Boolean) -> Unit
+    onToggleSound: (Boolean) -> Unit,
+    onToggleBackgroundService: (Boolean) -> Unit,
+    onRescan: () -> Unit
 ) {
     var aliasDraft by remember { mutableStateOf(settings.alias) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
@@ -1572,13 +1869,27 @@ private fun SettingsDialog(
                         Text("Notifications", modifier = Modifier.weight(1f))
                         Switch(checked = settings.soundEnabled, onCheckedChange = onToggleSound)
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("Keep active in background", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.backgroundService, onCheckedChange = onToggleBackgroundService)
+                    }
                 }
                 item {
-                    Text("Device Identity", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                    val localIps = remember { XentMedia.getLocalIpv4Addresses() }
+                    Text("Network & Device Identity", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
                     Text("ID: ${settings.deviceId}", style = MaterialTheme.typography.labelSmall)
                     Text("HTTPS Port: $boundPort", style = MaterialTheme.typography.labelSmall)
+                    if (localIps.isNotEmpty()) {
+                        Text("LAN IPs: ${localIps.joinToString(", ")}", style = MaterialTheme.typography.labelSmall)
+                    }
                     Text("TLS SHA-256: ${fingerprint.take(24)}...", style = MaterialTheme.typography.labelSmall)
-                    Text("Downloads: $downloadPath", style = MaterialTheme.typography.labelSmall)
+                    Text("Public Downloads: Downloads/Xent", style = MaterialTheme.typography.labelSmall)
+                    Text("Private Cache: $downloadPath", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        onRescan()
+                        Toast.makeText(ctx, "Scanning LAN subnets...", Toast.LENGTH_SHORT).show()
+                    }) { Text("Rescan LAN Subnets") }
                 }
             }
         },

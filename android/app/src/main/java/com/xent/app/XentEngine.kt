@@ -70,6 +70,7 @@ class XentEngine(
     private var udpSocket: MulticastSocket? = null
 
     var onIncomingNotify: ((title: String, body: String) -> Unit)? = null
+    var onFileReceivedComplete: ((filePath: String) -> Unit)? = null
 
     val boundPort: Int
         get() = server?.boundPort ?: store.getSettings().port
@@ -318,14 +319,18 @@ class XentEngine(
             val done = cur.fileSize > 0 && newTransferred >= cur.fileSize
             val elapsedSec = ((System.currentTimeMillis() - cur.createdAt).coerceAtLeast(100L)) / 1000.0
             val speed = (newTransferred / 1_048_576.0) / elapsedSec
-            store.updateTransfer(transferId) {
+            val updated = store.updateTransfer(transferId) {
                 it.copy(
                     transferredBytes = newTransferred,
                     speedMbps = speed,
                     status = if (done) TransferStatus.COMPLETED else TransferStatus.TRANSFERRING
                 )
             }
-            if (done) closeReceiveFile(transferId)
+            if (done) {
+                closeReceiveFile(transferId)
+                updated?.filePath?.let { p -> onFileReceivedComplete?.invoke(p) }
+                updated?.let { onIncomingNotify?.invoke("File received from ${it.senderName}", it.fileName) }
+            }
             return XentHttpServer.HttpResponse.okJson(
                 JSONObject().put("success", true).put("transferred", newTransferred)
             )

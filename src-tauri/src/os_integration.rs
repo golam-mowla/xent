@@ -33,7 +33,7 @@ mod win_native {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn set_startup_run_key(enabled: bool, exe_path: &Path) {
+    pub fn set_startup_run_key(enabled: bool, exe_path: &Path, minimized: bool) {
         unsafe {
             let subkey = wide_z(STARTUP_REG_SUBKEY);
             let value_name = wide_z("Xent");
@@ -53,7 +53,11 @@ mod win_native {
                 return;
             }
             if enabled {
-                let cmd_val = format!("\"{}\"", exe_path.to_string_lossy());
+                let cmd_val = if minimized {
+                    format!("\"{}\" --minimized", exe_path.to_string_lossy())
+                } else {
+                    format!("\"{}\"", exe_path.to_string_lossy())
+                };
                 let wide_val = wide_z(&cmd_val);
                 let byte_slice = std::slice::from_raw_parts(
                     wide_val.as_ptr() as *const u8,
@@ -262,11 +266,11 @@ pub fn try_handoff_to_running_instance(port: u16, paths: &[String]) -> bool {
 }
 
 /// Register or unregister Xent in OS startup via native Win32 Registry API (zero external processes).
-pub fn sync_startup_registration(enabled: bool) {
+pub fn sync_startup_registration(enabled: bool, minimized: bool) {
     #[cfg(target_os = "windows")]
     {
         if let Ok(exe) = std::env::current_exe() {
-            win_native::set_startup_run_key(enabled, &exe);
+            win_native::set_startup_run_key(enabled, &exe, minimized);
         }
     }
 
@@ -278,9 +282,11 @@ pub fn sync_startup_registration(enabled: bool) {
             if enabled {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::fs::create_dir_all(&autostart);
+                    let flag = if minimized { " --minimized" } else { "" };
                     let content = format!(
-                        "[Desktop Entry]\nType=Application\nName=Xent\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
-                        exe.to_string_lossy()
+                        "[Desktop Entry]\nType=Application\nName=Xent\nExec=\"{}\"{}\nX-GNOME-Autostart-enabled=true\n",
+                        exe.to_string_lossy(),
+                        flag
                     );
                     let _ = std::fs::write(&desktop_file, content);
                 }
@@ -292,7 +298,7 @@ pub fn sync_startup_registration(enabled: bool) {
 
     #[cfg(any(target_os = "macos", target_os = "android"))]
     {
-        let _ = enabled;
+        let _ = (enabled, minimized);
     }
 }
 

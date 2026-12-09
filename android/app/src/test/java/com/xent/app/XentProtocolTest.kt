@@ -39,6 +39,9 @@ class XentProtocolTest {
         assertEquals("a_b_c.txt", XentFormat.sanitizeFileName("a:b?c.txt"))
         assertEquals("_CON.txt", XentFormat.sanitizeFileName("CON.txt"))
         assertEquals("received_file", XentFormat.sanitizeFileName("..."))
+        assertEquals("10s left", XentFormat.formatEta(0L, 10 * 1024 * 1024L, 1.0))
+        assertTrue(XentMedia.isImageFile("photo.WEBP"))
+        assertFalse(XentMedia.isImageFile("video.mp4"))
     }
 
     @Test

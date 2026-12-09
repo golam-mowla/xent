@@ -1027,7 +1027,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v0.2.9</span>
+        <span class="brand-version" id="brand-version-tag">v0.3.0</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
@@ -1134,6 +1134,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
           <button class="btn-icon" id="btn-peer-fav" title="Favorite device"><i class="ti ti-star"></i></button>
           <button class="btn-icon" id="btn-peer-rename" title="Rename device for you"><i class="ti ti-pencil"></i></button>
           <button class="btn-icon" id="btn-peer-attach-hdr" title="Send files"><i class="ti ti-paperclip"></i></button>
+          <button class="btn-icon" id="btn-peer-export" title="Export chat transcript"><i class="ti ti-download"></i></button>
           <button class="btn-icon" id="btn-peer-clear" title="Clear chat history"><i class="ti ti-trash"></i></button>
           <button class="btn-icon" id="btn-peer-block" title="Block device" style="color:var(--status-busy)"><i class="ti ti-ban"></i></button>
         </div>
@@ -1348,6 +1349,12 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
         </div>
         <div class="form-group">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="chk-start-minimized" style="cursor:pointer">
+            <span style="font-size:12.5px">Start minimized to system tray on startup</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
             <input type="checkbox" id="chk-send-to-menu" style="cursor:pointer">
             <span style="font-size:12.5px">Show Xent in Windows right-click &rarr; Send to menu</span>
           </label>
@@ -1413,7 +1420,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v0.2.9</span></h2>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v0.3.0</span></h2>
           <p style="font-size:12px;color:var(--text-secondary)">ChatGPT-inspired minimal LAN messenger & file transfer.</p>
         </div>
 
@@ -2179,6 +2186,15 @@ document.getElementById('btn-peer-clear').addEventListener('click', function() {
   }, true);
 });
 document.getElementById('btn-peer-attach-hdr').addEventListener('click', function(){ triggerFilePicker(); });
+document.getElementById('btn-peer-export').addEventListener('click', function() {
+  if (!activePeerId || !window.__TAURI__ || !window.__TAURI__.core) return;
+  window.__TAURI__.core.invoke('export_chat_history', {
+    peerId: activePeerId,
+    peerName: nameById(activePeerId)
+  }).then(function(saved) {
+    if (saved) showToast('Chat exported');
+  }).catch(function(e){ showToast('Export failed: ' + e); });
+});
 
 // --- In-Chat Search ---
 var msgSearchBar = document.getElementById('chat-msg-search-bar');
@@ -3482,6 +3498,7 @@ var chkAutoAcceptAll = document.getElementById('chk-auto-accept-all');
 var chkSoundNotif = document.getElementById('chk-sound-notifications');
 var chkDesktopNotif = document.getElementById('chk-desktop-notifications');
 var chkLaunchStartup = document.getElementById('chk-launch-startup');
+var chkStartMinimized = document.getElementById('chk-start-minimized');
 var chkSendToMenu = document.getElementById('chk-send-to-menu');
 
 if (chkSoundNotif) {
@@ -3512,6 +3529,16 @@ if (chkLaunchStartup) {
   });
 }
 
+if (chkStartMinimized) {
+  chkStartMinimized.addEventListener('change', function() {
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke('set_start_minimized', { enabled: chkStartMinimized.checked })
+        .then(function(up){ mySettings = up; showToast(chkStartMinimized.checked ? 'Starts minimized to tray' : 'Starts visible on launch'); })
+        .catch(function(e){ showToast('Error: ' + e); });
+    }
+  });
+}
+
 if (chkSendToMenu) {
   chkSendToMenu.addEventListener('change', function() {
     if (window.__TAURI__ && window.__TAURI__.core) {
@@ -3531,6 +3558,7 @@ document.getElementById('btn-open-settings').addEventListener('click', function(
     if (chkAutoAcceptAll) chkAutoAcceptAll.checked = !!mySettings.auto_accept;
     if (chkDesktopNotif) chkDesktopNotif.checked = mySettings.desktop_notifications !== false;
     if (chkLaunchStartup) chkLaunchStartup.checked = mySettings.launch_on_startup !== false;
+    if (chkStartMinimized) chkStartMinimized.checked = !!mySettings.start_minimized;
     if (chkSendToMenu) chkSendToMenu.checked = mySettings.send_to_menu !== false;
   }
   applyTheme(currentTheme);

@@ -68,6 +68,9 @@ pub struct AppSettings {
     /// Show OS toast notifications on incoming messages and files.
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
+    /// When launched automatically at startup, start hidden in the system tray.
+    #[serde(default)]
+    pub start_minimized: bool,
 }
 
 pub struct SettingsState {
@@ -157,6 +160,7 @@ impl SettingsState {
             launch_on_startup: true,
             send_to_menu: true,
             desktop_notifications: true,
+            start_minimized: false,
         }
     }
 

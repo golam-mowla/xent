@@ -326,6 +326,55 @@ pub fn get_known_peers(
     db.get_known_peers().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn export_chat_history(
+    db: State<'_, Arc<Database>>,
+    peer_id: String,
+    peer_name: String,
+) -> Result<Option<String>, String> {
+    let msgs = db.get_messages(&peer_id, 5000).map_err(|e| e.to_string())?;
+    let safe_name: String = peer_name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let default_name = format!(
+        "{}_chat.txt",
+        if safe_name.is_empty() { "Xent" } else { &safe_name }
+    );
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let dest = rfd::AsyncFileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Text Transcript", &["txt"])
+            .save_file()
+            .await;
+        if let Some(handle) = dest {
+            let mut out = format!("Xent Conversation Export — {}\n\n", peer_name);
+            for m in msgs {
+                let dt = chrono::DateTime::from_timestamp_millis(m.created_at)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %I:%M %p").to_string())
+                    .unwrap_or_default();
+                let edited = if m.is_edited && !m.is_deleted { " (edited)" } else { "" };
+                out.push_str(&format!("[{}] {}{}: {}\n", dt, m.sender_name, edited, m.content));
+                if let Some(ref q) = m.quote {
+                    out.push_str(&format!("    > Reply to: {}\n", q));
+                }
+            }
+            let path = handle.path().to_path_buf();
+            std::fs::write(&path, out).map_err(|e| e.to_string())?;
+            return Ok(Some(path.to_string_lossy().to_string()));
+        }
+        return Ok(None);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = (msgs, default_name);
+        Err("Export is handled via Android Share".to_string())
+    }
+}
+
 /// Sends one stored message to a peer. Used by the retry loop below.
 pub async fn deliver_stored(
     client: &reqwest::Client,

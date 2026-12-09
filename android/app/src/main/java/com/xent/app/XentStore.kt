@@ -274,6 +274,21 @@ class XentStore(
         }
     }
 
+    fun clearThread(peerId: String) = synchronized(lock) {
+        messagesList.removeAll { it.threadPeerId == peerId }
+        saveMessagesLocked()
+        emitMessagesLocked()
+    }
+
+    fun setPeerNickname(peerId: String, nickname: String) {
+        val trimmed = nickname.trim()
+        updateSettings { s ->
+            val next = s.peerNicknames.toMutableMap()
+            if (trimmed.isEmpty()) next.remove(peerId) else next[peerId] = trimmed
+            s.copy(peerNicknames = next)
+        }
+    }
+
     fun putTransfer(item: TransferItem) = synchronized(lock) {
         transfersMap[item.transferId] = item
         if (item.isIncoming && item.status == TransferStatus.PENDING) {

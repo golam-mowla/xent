@@ -121,7 +121,14 @@ impl DiscoveryManager {
 
     pub fn get_peers(&self) -> Vec<Peer> {
         let lock = self.peers.read().unwrap();
-        lock.values().cloned().collect()
+        let mut list: Vec<Peer> = lock.values().cloned().collect();
+        list.sort_by(|a, b| {
+            a.alias
+                .to_lowercase()
+                .cmp(&b.alias.to_lowercase())
+                .then_with(|| a.device_id.cmp(&b.device_id))
+        });
+        list
     }
 
     pub fn my_device_info(&self) -> crate::server::DeviceInfoResponse {

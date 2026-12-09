@@ -34,6 +34,27 @@ class XentProtocolTest {
     }
 
     @Test
+    fun peerOrderRemainsStableWhenLastSeenUpdates() {
+        val dir = Files.createTempDirectory("xent_peer_order").toFile()
+        try {
+            val store = XentStore(dir, "Me")
+            val desktop = PeerInfo(deviceId = "id-1", alias = "GM-desktop", ip = "192.168.0.104", lastSeenMs = 1000L, online = true)
+            val zbook = PeerInfo(deviceId = "id-2", alias = "GM-zbook", ip = "192.168.0.112", lastSeenMs = 2000L, online = true)
+            store.upsertPeer(zbook)
+            store.upsertPeer(desktop)
+            assertEquals(listOf("GM-desktop", "GM-zbook"), store.getPeers().map { it.alias })
+
+            // Simulate heartbeats changing lastSeenMs in alternating order
+            store.upsertPeer(zbook.copy(lastSeenMs = 9999L))
+            assertEquals(listOf("GM-desktop", "GM-zbook"), store.getPeers().map { it.alias })
+            store.upsertPeer(desktop.copy(lastSeenMs = 12000L))
+            assertEquals(listOf("GM-desktop", "GM-zbook"), store.getPeers().map { it.alias })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun filenameSanitizationHandlesTraversalAndReservedNames() {
         assertEquals("report.pdf", XentFormat.sanitizeFileName("../../etc/report.pdf"))
         assertEquals("a_b_c.txt", XentFormat.sanitizeFileName("a:b?c.txt"))

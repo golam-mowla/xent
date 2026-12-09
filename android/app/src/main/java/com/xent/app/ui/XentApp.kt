@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -604,7 +606,6 @@ fun XentAppScreen(
     }
 }
 
-@Composable
 private fun displayPeerName(peerId: String, fallback: String, settings: XentSettings): String =
     settings.peerNicknames[peerId]?.takeIf { it.isNotBlank() } ?: fallback
 
@@ -641,11 +642,17 @@ private fun MessagesInboxScreen(
         return
     }
 
-    val sortedThreads = threadIds.sortedByDescending { id ->
-        messages.lastOrNull { it.threadPeerId == id }?.createdAt
-            ?: peers.firstOrNull { it.deviceId == id }?.lastSeenMs
-            ?: 0L
-    }
+    val sortedThreads = threadIds.sortedWith(
+        compareByDescending<String> { id -> messages.lastOrNull { it.threadPeerId == id }?.createdAt ?: 0L }
+            .thenByDescending { id -> peers.firstOrNull { it.deviceId == id }?.online == true }
+            .thenByDescending { id -> settings.favoritePeers.contains(id) }
+            .thenBy { id ->
+                val peer = peers.firstOrNull { it.deviceId == id }
+                val raw = peer?.alias ?: messages.lastOrNull { it.threadPeerId == id }?.let { if (it.isIncoming) it.senderName else it.receiverName } ?: ""
+                displayPeerName(id, raw, settings).lowercase()
+            }
+            .thenBy { it }
+    )
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         items(sortedThreads, key = { it }) { peerId ->
@@ -1322,7 +1329,10 @@ private fun NearbyDevicesScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
         )
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf("all" to "All", "online" to "Online", "favorites" to "Favorites", "desktop" to "Desktop", "mobile" to "Mobile")
@@ -1330,7 +1340,7 @@ private fun NearbyDevicesScreen(
                     FilterChip(
                         selected = filter == key,
                         onClick = { filter = key },
-                        label = { Text(label, fontSize = 12.sp) }
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     )
                 }
         }

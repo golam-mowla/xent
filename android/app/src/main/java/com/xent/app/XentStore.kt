@@ -99,6 +99,7 @@ class XentStore(
         _settingsVal = transform(_settingsVal)
         saveSettingsLocked()
         _settingsFlow.value = _settingsVal
+        emitPeersLocked()
         _settingsVal
     }
 
@@ -110,8 +111,19 @@ class XentStore(
         _settingsVal.blockedPeers.contains(deviceId)
     }
 
+    private fun sortedPeersLocked(): List<PeerInfo> {
+        val favs = _settingsVal.favoritePeers
+        val nicks = _settingsVal.peerNicknames
+        return peersMap.values.sortedWith(
+            compareByDescending<PeerInfo> { it.online }
+                .thenByDescending { favs.contains(it.deviceId) }
+                .thenBy { (nicks[it.deviceId]?.takeIf { n -> n.isNotBlank() } ?: it.alias).lowercase() }
+                .thenBy { it.deviceId }
+        )
+    }
+
     fun getPeers(): List<PeerInfo> = synchronized(lock) {
-        peersMap.values.sortedWith(compareByDescending<PeerInfo> { it.online }.thenByDescending { it.lastSeenMs })
+        sortedPeersLocked()
     }
 
     fun getPeer(deviceId: String): PeerInfo? = synchronized(lock) { peersMap[deviceId] }
@@ -335,9 +347,7 @@ class XentStore(
     }
 
     private fun emitPeersLocked() {
-        _peersFlow.value = peersMap.values.sortedWith(
-            compareByDescending<PeerInfo> { it.online }.thenByDescending { it.lastSeenMs }
-        )
+        _peersFlow.value = sortedPeersLocked()
     }
 
     private fun emitMessagesLocked() {

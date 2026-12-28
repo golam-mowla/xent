@@ -11,8 +11,8 @@ android {
         applicationId = "com.xent.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 31
-        versionName = "0.3.1"
+        versionCode = 100
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

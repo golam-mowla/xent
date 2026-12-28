@@ -20,6 +20,7 @@ class XentStore(
 
     private var _settingsVal: XentSettings
     private val peersMap = linkedMapOf<String, PeerInfo>()
+    private val suppressedPeerIds = mutableSetOf<String>()
     private val messagesList = mutableListOf<ChatMessage>()
     private val transfersMap = linkedMapOf<String, TransferItem>()
     private val pendingOfferIds = linkedSetOf<String>()
@@ -134,6 +135,9 @@ class XentStore(
 
     fun upsertPeer(peer: PeerInfo) = synchronized(lock) {
         if (peer.deviceId.isBlank() || peer.deviceId == _settingsVal.deviceId) return@synchronized
+        if (_settingsVal.blockedPeers.contains(peer.deviceId) || suppressedPeerIds.contains(peer.deviceId)) {
+            return@synchronized
+        }
         val prev = peersMap[peer.deviceId]
         val merged = peer.copy(
             os = peer.os ?: prev?.os,
@@ -142,6 +146,51 @@ class XentStore(
         peersMap[peer.deviceId] = merged
         savePeersLocked()
         emitPeersLocked()
+    }
+
+    fun unsuppressPeer(deviceId: String) = synchronized(lock) {
+        suppressedPeerIds.remove(deviceId)
+    }
+
+    fun clearSuppressedPeers() = synchronized(lock) {
+        suppressedPeerIds.clear()
+    }
+
+    /** Delete a peer device and all saved messages, transfers, nicknames, and manual entries for it. */
+    fun deletePeer(peerId: String) = synchronized(lock) {
+        val removedPeer = peersMap.remove(peerId)
+        suppressedPeerIds.add(peerId)
+        messagesList.removeAll { it.threadPeerId == peerId }
+        transfersMap.entries.removeIf { it.value.senderId == peerId || it.value.receiverId == peerId }
+        pendingOfferIds.removeIf { id -> transfersMap[id] == null }
+
+        val targetIp = removedPeer?.ip?.trim().orEmpty()
+        val targetIpPort = if (targetIp.isNotEmpty()) "$targetIp:${removedPeer?.port}" else ""
+        val nextManual = if (targetIp.isEmpty()) {
+            _settingsVal.manualPeers
+        } else {
+            _settingsVal.manualPeers.filterNot { entry ->
+                val t = entry.trim()
+                t == targetIp || t == targetIpPort
+            }
+        }
+        val nextNicknames = _settingsVal.peerNicknames.toMutableMap().apply { remove(peerId) }
+        _settingsVal = _settingsVal.copy(
+            favoritePeers = _settingsVal.favoritePeers - peerId,
+            blockedPeers = _settingsVal.blockedPeers - peerId,
+            peerNicknames = nextNicknames,
+            manualPeers = nextManual
+        )
+
+        saveSettingsLocked()
+        savePeersLocked()
+        saveMessagesLocked()
+        saveTransfersLocked()
+        _settingsFlow.value = _settingsVal
+        emitPeersLocked()
+        emitMessagesLocked()
+        emitTransfersLocked()
+        updateIncomingOfferLocked()
     }
 
     fun markPeerOffline(deviceId: String) = synchronized(lock) {

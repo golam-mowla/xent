@@ -245,6 +245,29 @@ impl SettingsState {
         Ok(lock.clone())
     }
 
+    /// Remove all saved per-device metadata (favorite, trusted, blocked, nickname, and manual IP entries).
+    pub fn forget_device(
+        &self,
+        device_id: &str,
+        ip: Option<&str>,
+        port: Option<u16>,
+    ) -> Result<AppSettings, String> {
+        let mut lock = self.settings.lock().unwrap();
+        lock.favorite_devices.retain(|id| id != device_id);
+        lock.trusted_devices.retain(|id| id != device_id);
+        lock.blocked_devices.retain(|id| id != device_id);
+        lock.device_nicknames.remove(device_id);
+        if let Some(target_ip) = ip.filter(|s| !s.is_empty()) {
+            let ip_port = port.map(|p| format!("{}:{}", target_ip, p));
+            lock.manual_peers.retain(|entry| {
+                let trimmed = entry.trim();
+                trimmed != target_ip && ip_port.as_deref() != Some(trimmed)
+            });
+        }
+        Self::save_to_disk(&self.config_path, &lock)?;
+        Ok(lock.clone())
+    }
+
     pub fn update_download_dir(&self, new_dir: String) -> Result<AppSettings, String> {
         let trimmed = new_dir.trim().to_string();
         if trimmed.is_empty() {
@@ -394,5 +417,18 @@ mod tests {
         assert_eq!(s.device_nicknames.get("a").unwrap(), "My Laptop");
         let s = st.set_device_nickname("a".into(), "   ".into()).unwrap();
         assert!(s.device_nicknames.get("a").is_none());
+    }
+
+    #[test]
+    fn forget_device_clears_all_device_metadata() {
+        let st = temp_state("forget");
+        st.toggle_favorite("a".into()).unwrap();
+        st.set_device_nickname("a".into(), "Old Phone".into()).unwrap();
+        st.add_manual_peer("192.168.0.55:53317".into()).unwrap();
+        st.add_manual_peer("192.168.0.99:53317".into()).unwrap();
+        let s = st.forget_device("a", Some("192.168.0.55"), Some(53317)).unwrap();
+        assert!(!s.favorite_devices.contains(&"a".to_string()));
+        assert!(!s.device_nicknames.contains_key("a"));
+        assert_eq!(s.manual_peers, vec!["192.168.0.99:53317".to_string()]);
     }
 }

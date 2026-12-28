@@ -161,6 +161,7 @@ class XentEngine(
             val quote = if (json.isNull("quote")) null else json.optString("quote").ifBlank { null }
             val existingPeer = store.getPeer(senderId) ?: store.findPeerByIp(remoteIp)
             if (senderId.isNotBlank()) {
+                store.unsuppressPeer(senderId)
                 store.upsertPeer(
                     (existingPeer ?: PeerInfo(deviceId = senderId, alias = senderName, ip = remoteIp))
                         .copy(alias = senderName, ip = remoteIp, online = true, lastSeenMs = System.currentTimeMillis())
@@ -242,6 +243,9 @@ class XentEngine(
                         .put("auto_accepted", false)
                         .put("auto_declined", true)
                 )
+            }
+            if (senderId.isNotBlank()) {
+                store.unsuppressPeer(senderId)
             }
 
             val autoAccept = store.getSettings().autoAcceptFavorites && store.isFavorite(senderId)
@@ -417,6 +421,7 @@ class XentEngine(
                 lastSeenMs = System.currentTimeMillis(),
                 online = true
             )
+            store.unsuppressPeer(peer.deviceId)
             store.upsertPeer(peer)
             store.updateSettings { s ->
                 val target = "$ip:${peer.port}"
@@ -427,6 +432,7 @@ class XentEngine(
     }
 
     fun rescanNetwork() {
+        store.clearSuppressedPeers()
         scope.launch {
             runCatching { broadcastPresence("announce") }
             val manual = store.getSettings().manualPeers

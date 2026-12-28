@@ -2,7 +2,7 @@ use crate::db::{Database, KnownPeer};
 use crate::settings::{AppSettings, SettingsState};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -81,6 +81,7 @@ pub struct NetworkDiagnostics {
 
 pub struct DiscoveryManager {
     peers: Arc<RwLock<HashMap<String, Peer>>>,
+    suppressed_peers: Arc<RwLock<HashSet<String>>>,
     settings: AppSettings,
     presence: Arc<RwLock<LocalPresence>>,
     fingerprint: String,
@@ -108,6 +109,7 @@ impl DiscoveryManager {
 
         Self {
             peers: Arc::new(RwLock::new(HashMap::new())),
+            suppressed_peers: Arc::new(RwLock::new(HashSet::new())),
             settings,
             presence,
             fingerprint,
@@ -204,6 +206,9 @@ impl DiscoveryManager {
     /// Insert or update a discovered peer, persist it in SQLite, and emit UI updates if changed.
     pub fn register_or_update_peer(&self, peer: Peer) -> bool {
         if peer.device_id == self.settings.device_id {
+            return false;
+        }
+        if self.suppressed_peers.read().unwrap().contains(&peer.device_id) {
             return false;
         }
         let is_blocked = self
@@ -341,8 +346,29 @@ impl DiscoveryManager {
         }
     }
 
+    /// Remove a peer from active memory and suppress passive re-discovery until explicit rescan/message.
+    pub fn remove_peer(&self, device_id: &str) -> Option<(String, u16)> {
+        self.suppressed_peers
+            .write()
+            .unwrap()
+            .insert(device_id.to_string());
+        let removed = {
+            let mut lock = self.peers.write().unwrap();
+            lock.remove(device_id).map(|p| (p.ip, p.port))
+        };
+        if removed.is_some() {
+            self.emit_peers_changed();
+        }
+        removed
+    }
+
+    pub fn unsuppress_peer(&self, device_id: &str) {
+        self.suppressed_peers.write().unwrap().remove(device_id);
+    }
+
     /// Trigger an immediate rescan across multicast, loopback local instances, and manual peers.
     pub async fn rescan(&self) {
+        self.suppressed_peers.write().unwrap().clear();
         self.send_multicast_announce("announce").await;
         self.probe_loopback_instances().await;
         let client = shared_probe_client();
@@ -389,6 +415,7 @@ impl DiscoveryManager {
         let client = shared_probe_client();
 
         if let Some(peer) = Self::probe_peer(&client, ip, port, &self.settings.device_id).await {
+            self.unsuppress_peer(&peer.device_id);
             self.register_or_update_peer(peer.clone());
             self.send_hello(ip, port).await;
             if let Some(ref st) = self.settings_state {

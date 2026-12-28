@@ -357,6 +357,11 @@ async fn message_handler(
     };
 
     // Ensure sender exists in persistent peer table even if discovery didn't fire yet
+    if let Some(ref handle) = state.app_handle {
+        if let Some(mgr) = handle.try_state::<Arc<DiscoveryManager>>() {
+            mgr.unsuppress_peer(&payload.sender_id);
+        }
+    }
     let ip_raw = remote.ip().to_canonical();
     let ip_str = if ip_raw.is_loopback() || ip_raw.is_unspecified() {
         "127.0.0.1".to_string()
@@ -510,6 +515,11 @@ async fn file_request_handler(
     }
 
     // Never trust the remote file name: strip folders and illegal characters.
+    if let Some(ref handle) = state.app_handle {
+        if let Some(mgr) = handle.try_state::<Arc<DiscoveryManager>>() {
+            mgr.unsuppress_peer(&req.sender_id);
+        }
+    }
     let safe_name = sanitize_file_name(&req.file_name);
     let mut dest_path = download_dir.join(&safe_name);
 

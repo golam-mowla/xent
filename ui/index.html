@@ -1050,7 +1050,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v1.0.1</span>
+        <span class="brand-version" id="brand-version-tag">v1.0.2</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
@@ -1430,7 +1430,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.1</span></h2>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.2</span></h2>
           <p style="font-size:12px;color:var(--text-secondary)">Fast, local-network messaging and file sharing.</p>
         </div>
 
@@ -2226,6 +2226,33 @@ function toggleBlock(id) {
   } else {
     doToggle();
   }
+}
+
+function deleteDeviceAccount(id) {
+  if (!id || !window.__TAURI__ || !window.__TAURI__.core) return;
+  var name = nameById(id);
+  askConfirm('Delete Device', 'Delete ' + name + ' from Devices and remove all chat and transfer history with it?', function() {
+    window.__TAURI__.core.invoke('delete_peer', { peerId: id }).then(function(s) {
+      if (s) mySettings = s;
+      delete peersMap[id];
+      delete knownPeersMap[id];
+      delete unreadCounts[id];
+      Object.keys(activeTransfers).forEach(function(k) {
+        if (activeTransfers[k] && activeTransfers[k].peer_id === id) delete activeTransfers[k];
+      });
+      if (activePeerId === id) {
+        var rem = combinedPeers();
+        selectPeer(rem.length ? rem[0].device_id : null);
+      } else {
+        renderSidebarSublist();
+      }
+      if (currentView === 'view-nearby') renderNearbyWorkspace();
+      if (currentView === 'view-send-files') populateSendFilesRecipients();
+      if (currentView === 'view-transfers') renderTransfersWorkspace();
+      renderSettingsDevicesTab();
+      showToast('Deleted ' + name);
+    }).catch(function(e){ showToast('Error: ' + e); });
+  }, true);
 }
 
 if (btnPeerFav) btnPeerFav.addEventListener('click', function(){ if (activePeerId) toggleFavorite(activePeerId); });
@@ -3555,7 +3582,8 @@ function openContextMenu(event, type, target) {
     addCtxItem('<i class="ti ti-pencil"></i>', 'Set Nickname', function(){ openRenameModal(target); });
     addCtxDiv();
     addCtxItem('<i class="ti ti-star"></i>', fav ? 'Remove Favorite' : 'Mark Favorite', function(){ toggleFavorite(target); });
-    addCtxItem('<i class="ti ti-ban"></i>', isBlk ? 'Unblock' : 'Block', function(){ toggleBlock(target); }, !isBlk);
+    addCtxItem('<i class="ti ti-ban"></i>', isBlk ? 'Unblock' : 'Block', function(){ toggleBlock(target); }, false);
+    addCtxItem('<i class="ti ti-trash"></i>', 'Delete Device', function(){ deleteDeviceAccount(target); }, true);
   } else if (type === 'transfer') {
     if (target.file_path) {
       addCtxItem('<i class="ti ti-folder-open"></i>', 'Open File', function(){ openFile(target.file_path); });
@@ -3574,7 +3602,7 @@ function openContextMenu(event, type, target) {
 
   if (appContextMenu.children.length === 0) return;
   appContextMenu.style.left = Math.min(event.clientX, window.innerWidth - 185) + 'px';
-  appContextMenu.style.top = Math.min(event.clientY, window.innerHeight - 230) + 'px';
+  appContextMenu.style.top = Math.min(event.clientY, window.innerHeight - 265) + 'px';
   appContextMenu.classList.add('open');
 }
 

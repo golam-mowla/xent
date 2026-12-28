@@ -537,6 +537,15 @@ impl Database {
         Ok(())
     }
 
+    /// Delete a saved peer account along with all of its messages and file transfer history.
+    pub fn delete_peer(&self, peer_id: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM peers WHERE device_id = ?1", params![peer_id])?;
+        conn.execute("DELETE FROM messages WHERE thread_peer_id = ?1", params![peer_id])?;
+        conn.execute("DELETE FROM transfers WHERE peer_id = ?1", params![peer_id])?;
+        Ok(())
+    }
+
     /// Delete all transfer history records.
     pub fn clear_all_transfers(&self) -> Result<(), rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
@@ -662,6 +671,67 @@ mod tests {
         };
         assert!(db.save_incoming_message(&inc).unwrap());
         assert!(!db.save_incoming_message(&inc).unwrap(), "duplicate id should be ignored");
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn delete_peer_removes_peer_messages_and_transfers() {
+        let tmp = std::env::temp_dir().join(format!("xent_db_del_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open_path(&tmp).unwrap();
+        for id in ["peer1", "peer2"] {
+            db.upsert_peer(&KnownPeer {
+                device_id: id.into(),
+                alias: id.into(),
+                device_type: "desktop".into(),
+                os: "windows".into(),
+                ip: "127.0.0.1".into(),
+                port: 53317,
+                fingerprint: String::new(),
+                last_seen: 1000,
+            })
+            .unwrap();
+            db.save_message(&ChatMessage {
+                id: format!("m-{}", id),
+                thread_peer_id: id.into(),
+                sender_id: id.into(),
+                sender_name: id.into(),
+                receiver_id: "me".into(),
+                receiver_name: "Me".into(),
+                content: "hi".into(),
+                status: "delivered".into(),
+                created_at: 1000,
+                is_incoming: true,
+                is_read: false,
+                quote: None,
+                is_edited: false,
+                is_deleted: false,
+                reactions: None,
+            })
+            .unwrap();
+            db.save_transfer(&TransferRecord {
+                id: format!("t-{}", id),
+                peer_id: id.into(),
+                sender_name: id.into(),
+                receiver_name: "Me".into(),
+                file_name: "a.txt".into(),
+                file_size: 10,
+                status: "Completed".into(),
+                created_at: 1000,
+                local_path: None,
+                is_incoming: true,
+            })
+            .unwrap();
+        }
+
+        db.delete_peer("peer1").unwrap();
+        let peers = db.get_known_peers().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].device_id, "peer2");
+        assert!(db.get_messages("peer1", 50).unwrap().is_empty());
+        assert_eq!(db.get_messages("peer2", 50).unwrap().len(), 1);
+        let transfers = db.get_transfers(50).unwrap();
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].peer_id, "peer2");
         let _ = fs::remove_file(tmp);
     }
 }

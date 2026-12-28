@@ -388,6 +388,11 @@ fun XentAppScreen(
                         },
                         onRenamePeer = { newNick -> engine.store.setPeerNickname(chatPeerId, newNick) },
                         onClearChat = { engine.store.clearThread(chatPeerId) },
+                        onDeletePeer = {
+                            engine.store.deletePeer(chatPeerId)
+                            activePeerId = null
+                            if (preselectedRecipientId == chatPeerId) preselectedRecipientId = null
+                        },
                         onOpenUrl = { url ->
                             val err = onOpenUrl(url)
                             if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
@@ -402,6 +407,11 @@ fun XentAppScreen(
                             onOpenChat = { peerId ->
                                 activePeerId = peerId
                                 engine.markThreadRead(peerId)
+                            },
+                            onDeletePeer = { peerId ->
+                                engine.store.deletePeer(peerId)
+                                if (activePeerId == peerId) activePeerId = null
+                                if (preselectedRecipientId == peerId) preselectedRecipientId = null
                             },
                             onGoNearby = { currentTab = XentTab.NEARBY }
                         )
@@ -436,6 +446,11 @@ fun XentAppScreen(
                                     }
                                     s.copy(blockedPeers = blk, favoritePeers = s.favoritePeers - peerId)
                                 }
+                            },
+                            onDeletePeer = { peerId ->
+                                engine.store.deletePeer(peerId)
+                                if (activePeerId == peerId) activePeerId = null
+                                if (preselectedRecipientId == peerId) preselectedRecipientId = null
                             },
                             onConnectIp = { showConnectIp = true }
                         )
@@ -632,14 +647,17 @@ fun XentAppScreen(
 private fun displayPeerName(peerId: String, fallback: String, settings: XentSettings): String =
     settings.peerNicknames[peerId]?.takeIf { it.isNotBlank() } ?: fallback
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessagesInboxScreen(
     peers: List<PeerInfo>,
     messages: List<ChatMessage>,
     settings: XentSettings,
     onOpenChat: (String) -> Unit,
+    onDeletePeer: (String) -> Unit,
     onGoNearby: () -> Unit
 ) {
+    var pendingDeletePeer by remember { mutableStateOf<Pair<String, String>?>(null) }
     val threadIds = (messages.map { it.threadPeerId } + peers.filter { it.online }.map { it.deviceId }).distinct()
     if (threadIds.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -688,7 +706,10 @@ private fun MessagesInboxScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenChat(peerId) }
+                    .combinedClickable(
+                        onClick = { onOpenChat(peerId) },
+                        onLongClick = { pendingDeletePeer = peerId to name }
+                    )
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -753,6 +774,18 @@ private fun MessagesInboxScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
     }
+
+    if (pendingDeletePeer != null) {
+        val (delId, delName) = pendingDeletePeer!!
+        DeleteDeviceConfirmDialog(
+            deviceName = delName,
+            onConfirm = {
+                onDeletePeer(delId)
+                pendingDeletePeer = null
+            },
+            onDismiss = { pendingDeletePeer = null }
+        )
+    }
 }
 
 private sealed class ChatTimelineEntry(val key: String, val createdAt: Long) {
@@ -788,6 +821,7 @@ private fun ChatThreadScreen(
     onToggleFavorite: () -> Unit,
     onRenamePeer: (String) -> Unit,
     onClearChat: () -> Unit,
+    onDeletePeer: () -> Unit,
     onOpenUrl: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -802,6 +836,7 @@ private fun ChatThreadScreen(
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
     var clearConfirmOpen by remember { mutableStateOf(false) }
+    var deletePeerConfirmOpen by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val timeline = remember(messages, transfers, searchQuery) {
@@ -894,6 +929,14 @@ private fun ChatThreadScreen(
                             onClick = {
                                 overflowOpen = false
                                 clearConfirmOpen = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Device", color = XentColors.BusyRed) },
+                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = XentColors.BusyRed) },
+                            onClick = {
+                                overflowOpen = false
+                                deletePeerConfirmOpen = true
                             }
                         )
                     }
@@ -1327,6 +1370,17 @@ private fun ChatThreadScreen(
         )
     }
 
+    if (deletePeerConfirmOpen) {
+        DeleteDeviceConfirmDialog(
+            deviceName = displayName,
+            onConfirm = {
+                deletePeerConfirmOpen = false
+                onDeletePeer()
+            },
+            onDismiss = { deletePeerConfirmOpen = false }
+        )
+    }
+
     if (editingMessage != null) {
         val target = editingMessage!!
         AlertDialog(
@@ -1362,10 +1416,12 @@ private fun NearbyDevicesScreen(
     onSendFilesToPeer: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleBlocked: (String) -> Unit,
+    onDeletePeer: (String) -> Unit,
     onConnectIp: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") }
+    var pendingDeletePeer by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val filtered = remember(peers, search, filter, settings) {
         peers.filter { p ->
@@ -1472,6 +1528,13 @@ private fun NearbyDevicesScreen(
                                         tint = if (isBlocked) XentColors.BusyRed else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                IconButton(onClick = { pendingDeletePeer = peer.deviceId to name }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete Device",
+                                        tint = XentColors.BusyRed
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1495,6 +1558,40 @@ private fun NearbyDevicesScreen(
             }
         }
     }
+
+    if (pendingDeletePeer != null) {
+        val (delId, delName) = pendingDeletePeer!!
+        DeleteDeviceConfirmDialog(
+            deviceName = delName,
+            onConfirm = {
+                onDeletePeer(delId)
+                pendingDeletePeer = null
+            },
+            onDismiss = { pendingDeletePeer = null }
+        )
+    }
+}
+
+@Composable
+private fun DeleteDeviceConfirmDialog(
+    deviceName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete Device") },
+        text = { Text("Delete $deviceName from Devices and remove all chat and transfer history with it?") },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = XentColors.BusyRed)
+            ) { Text("Delete") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

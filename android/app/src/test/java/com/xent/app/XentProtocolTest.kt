@@ -169,4 +169,67 @@ class XentProtocolTest {
             dirB.deleteRecursively()
         }
     }
+
+    @Test
+    fun deletePeerRemovesDeviceHistoryAndSuppressesPassiveRediscovery() {
+        val dir = Files.createTempDirectory("xent_delete_peer").toFile()
+        try {
+            val store = XentStore(dir, "Me")
+            val peer = PeerInfo(deviceId = "p-del", alias = "Old Phone", ip = "192.168.0.44", port = 53317, online = false)
+            store.upsertPeer(peer)
+            store.updateSettings { s ->
+                s.copy(
+                    favoritePeers = listOf("p-del"),
+                    peerNicknames = mapOf("p-del" to "Pixel"),
+                    manualPeers = listOf("192.168.0.44:53317")
+                )
+            }
+            store.saveIncomingMessage(
+                ChatMessage(
+                    id = "m-1",
+                    threadPeerId = "p-del",
+                    senderId = "p-del",
+                    senderName = "Old Phone",
+                    receiverId = store.getSettings().deviceId,
+                    receiverName = "Me",
+                    content = "hello",
+                    status = "delivered",
+                    createdAt = 1000L,
+                    isIncoming = true,
+                    isRead = false
+                )
+            )
+            store.putTransfer(
+                TransferItem(
+                    transferId = "t-1",
+                    fileName = "photo.jpg",
+                    fileSize = 100L,
+                    status = TransferStatus.COMPLETED,
+                    isIncoming = true,
+                    senderId = "p-del",
+                    senderName = "Old Phone",
+                    receiverId = store.getSettings().deviceId,
+                    receiverName = "Me"
+                )
+            )
+
+            store.deletePeer("p-del")
+            assertTrue(store.getPeers().none { it.deviceId == "p-del" })
+            assertTrue(store.getMessages().none { it.threadPeerId == "p-del" })
+            assertTrue(store.getTransfers().none { it.senderId == "p-del" || it.receiverId == "p-del" })
+            assertFalse(store.getSettings().favoritePeers.contains("p-del"))
+            assertFalse(store.getSettings().peerNicknames.containsKey("p-del"))
+            assertTrue(store.getSettings().manualPeers.isEmpty())
+
+            // Passive heartbeat upsert stays suppressed until explicit rescan/unsuppress
+            store.upsertPeer(peer.copy(online = true))
+            assertTrue(store.getPeers().none { it.deviceId == "p-del" })
+
+            store.clearSuppressedPeers()
+            store.upsertPeer(peer.copy(online = true))
+            assertEquals(1, store.getPeers().count { it.deviceId == "p-del" })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

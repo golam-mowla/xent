@@ -174,6 +174,30 @@ fn clear_chat_history(db: State<'_, Arc<Database>>, peer_id: String) -> Result<(
 }
 
 #[tauri::command]
+fn delete_peer(
+    discovery_mgr: State<'_, Arc<DiscoveryManager>>,
+    db: State<'_, Arc<Database>>,
+    settings_state: State<'_, Arc<SettingsState>>,
+    peer_id: String,
+) -> Result<AppSettings, String> {
+    let live_addr = discovery_mgr.remove_peer(&peer_id);
+    let known_addr = if live_addr.is_none() {
+        db.get_known_peers()
+            .ok()
+            .and_then(|list| list.into_iter().find(|p| p.device_id == peer_id))
+            .map(|p| (p.ip, p.port))
+    } else {
+        None
+    };
+    let (ip_opt, port_opt) = match live_addr.or(known_addr) {
+        Some((ip, port)) => (Some(ip), Some(port)),
+        None => (None, None),
+    };
+    db.delete_peer(&peer_id).map_err(|e| e.to_string())?;
+    settings_state.forget_device(&peer_id, ip_opt.as_deref(), port_opt)
+}
+
+#[tauri::command]
 fn clear_all_transfers(db: State<'_, Arc<Database>>) -> Result<(), String> {
     db.clear_all_transfers().map_err(|e| e.to_string())
 }
@@ -522,6 +546,7 @@ pub fn run() {
             toggle_favorite_device,
             toggle_blocked_device,
             clear_chat_history,
+            delete_peer,
             clear_all_transfers,
             open_downloads_folder,
             open_log_folder,

@@ -459,3 +459,13 @@
   - **Desktop**: Added `open_external_url` Tauri command backed by safe `http://`/`https://` validation and Win32 `ShellExecuteW` (macOS `open`, Linux `xdg-open`), with DOM-safe `appendLinkifiedText` and delegated anchor click handling.
   - **Android**: Added `AnnotatedString` URL detection inside chat bubbles opening clicked links via `Intent.ACTION_VIEW` in the default browser while preserving long-press message actions.
 - **UI Copy Cleanup**: Removed AI-assistant/tagline references from the Desktop About view and bumped desktop & Android versions to `v1.0.1`.
+
+---
+
+## Phase 20 (v1.0.2): Full Device Account Deletion Across Desktop & Android (Completed)
+
+### What Works
+- **Delete Any Device Account (`delete_peer` / `XentStore.deletePeer`)**:
+  - **Desktop**: Added **Delete Device** to the sidebar device right-click context menu with confirmation dialog (`deleteDeviceAccount`).
+  - **Android**: Added **Delete Device** confirmation dialogs (`DeleteDeviceConfirmDialog`) in the Chat overflow menu, Messages list long-press, and Nearby device cards.
+  - **Complete Data & State Cleanup**: Deletes the peer row, all messages and file transfer records for that peer, custom nicknames, favorite/blocked flags, and matching manual IP entries, while suppressing passive LAN heartbeat re-discovery until explicit Rescan, manual IP connect, or an incoming message/transfer.

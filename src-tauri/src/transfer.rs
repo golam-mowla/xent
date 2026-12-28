@@ -250,7 +250,9 @@ impl TransferManager {
     pub fn resume(&self, transfer_id: &str) {
         if let Some((flag, notify)) = self.pauses.read().unwrap().get(transfer_id) {
             flag.store(false, Ordering::SeqCst);
-            notify.notify_waiters();
+            // Store a permit when resume wins the race against the paused task
+            // registering its wait. `notify_waiters` does not retain a wakeup.
+            notify.notify_one();
         }
         let mut lock = self.transfers.write().unwrap();
         if let Some(t) = lock.get_mut(transfer_id) {
@@ -269,7 +271,7 @@ impl TransferManager {
         }
         // Wake up paused loop if currently paused
         if let Some((_, notify)) = self.pauses.read().unwrap().get(transfer_id) {
-            notify.notify_waiters();
+            notify.notify_one();
         }
         let mut lock = self.transfers.write().unwrap();
         if let Some(t) = lock.get_mut(transfer_id) {
@@ -420,6 +422,14 @@ impl TransferManager {
             }
             if !t.is_incoming {
                 return Err("Not an incoming transfer".to_string());
+            }
+
+            let chunk_len = data.len() as u64;
+            if offset > t.file_size || chunk_len > t.file_size.saturating_sub(offset) {
+                return Err("Chunk exceeds the announced file size".to_string());
+            }
+            if t.file_size > 0 && chunk_len == 0 {
+                return Err("Empty chunk is invalid for a non-empty file".to_string());
             }
 
             let p = t
@@ -1007,7 +1017,9 @@ pub async fn pick_folder_to_send() -> Result<Vec<String>, String> {
                             let path = entry.path();
                             if path.is_file() {
                                 acc.push(path.to_string_lossy().to_string());
-                            } else if path.is_dir() {
+                            // Do not follow directory symlinks: a folder can link
+                            // back to an ancestor and otherwise recurse forever.
+                            } else if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
                                 collect_files(&path, acc);
                             }
                         }

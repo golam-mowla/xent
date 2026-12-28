@@ -205,15 +205,38 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 
 .nav-item-badge.secondary { background-color: var(--bg-active); color: var(--text-secondary); }
 
-/* Sidebar Sub-Section */
+/* Sidebar Sub-Section (Primary Device List) */
 .sidebar-sublist-wrapper {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-top: 1px solid var(--border-subtle);
-  margin-top: 6px;
+  padding-top: 4px;
+}
+
+.sidebar-devices-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px 2px 14px;
+}
+.sidebar-devices-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+.sidebar-devices-actions { display: flex; align-items: center; gap: 2px; }
+.sidebar.collapsed .sidebar-devices-toolbar { display: none; }
+
+.msg-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  word-break: break-all;
 }
 
 .search-box {
@@ -1027,36 +1050,22 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v0.3.1</span>
+        <span class="brand-version" id="brand-version-tag">v1.0.1</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
       </button>
     </div>
 
-    <nav class="sidebar-nav">
-      <button class="nav-item active" id="nav-messages" data-view="view-messages">
-        <i class="ti ti-message-dots"></i>
-        <span>Messages</span>
-        <span class="nav-item-badge" id="badge-messages" style="display:none">0</span>
-      </button>
-      <button class="nav-item" id="nav-nearby" data-view="view-nearby">
-        <i class="ti ti-radar-2"></i>
-        <span>Nearby</span>
-        <span class="nav-item-badge secondary" id="badge-nearby-count">0</span>
-      </button>
-      <button class="nav-item" id="nav-send-files" data-view="view-send-files">
-        <i class="ti ti-upload"></i>
-        <span>Send Files</span>
-      </button>
-      <button class="nav-item" id="nav-transfers" data-view="view-transfers">
-        <i class="ti ti-arrows-transfer-down"></i>
-        <span>Transfers</span>
-        <span class="nav-item-badge" id="badge-active-transfers" style="display:none">0</span>
-      </button>
-    </nav>
-
     <div class="sidebar-sublist-wrapper" id="sidebar-sublist">
+      <div class="sidebar-devices-toolbar">
+        <span class="sidebar-devices-label" id="sidebar-devices-count">Devices</span>
+        <div class="sidebar-devices-actions">
+          <button class="btn-icon" id="btn-sidebar-rescan" title="Scan for nearby devices" style="width:26px;height:26px"><i class="ti ti-refresh" style="font-size:15px"></i></button>
+          <button class="btn-icon" id="btn-sidebar-add-ip" title="Connect by IP" style="width:26px;height:26px"><i class="ti ti-plus" style="font-size:15px"></i></button>
+        </div>
+      </div>
+
       <div class="search-box">
         <i class="ti ti-search" style="font-size:14px;color:var(--text-secondary)"></i>
         <input type="text" id="sublist-search-input" placeholder="Search devices... (Ctrl+F)">
@@ -1226,6 +1235,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
             <h1 class="workspace-title">Send Files</h1>
             <p class="workspace-subtitle">Direct, encrypted peer-to-peer transfer across your local network</p>
           </div>
+          <button class="btn ghost sm" id="btn-send-back-to-chat"><i class="ti ti-arrow-left"></i>Back to Chat</button>
         </div>
 
         <div class="form-group" style="margin-bottom:16px">
@@ -1420,8 +1430,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v0.3.1</span></h2>
-          <p style="font-size:12px;color:var(--text-secondary)">ChatGPT-inspired minimal LAN messenger & file transfer.</p>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.1</span></h2>
+          <p style="font-size:12px;color:var(--text-secondary)">Fast, local-network messaging and file sharing.</p>
         </div>
 
         <div style="background:var(--bg-main);border:1px solid var(--border);border-radius:10px;padding:14px">
@@ -1663,13 +1673,59 @@ function escapeHtml(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function linkify(text) {
-  var esc = escapeHtml(text);
-  var urlRegex = /(https?:\/\/[^\s]+)/g;
-  return esc.replace(urlRegex, function(url) {
-    return '<a href="' + url + '" target="_blank" style="color:inherit;text-decoration:underline" onclick="event.stopPropagation()">' + url + '</a>';
-  });
+function openExternalUrl(url) {
+  if (!url) return;
+  var normalized = /^https?:\/\//i.test(url) ? url : ('https://' + url);
+  if (window.__TAURI__ && window.__TAURI__.core) {
+    window.__TAURI__.core.invoke('open_external_url', { url: normalized }).catch(function(e){
+      showToast('Could not open link: ' + e);
+    });
+  } else {
+    window.open(normalized, '_blank', 'noopener');
+  }
 }
+
+function appendLinkifiedText(container, text) {
+  if (!text) return;
+  var urlRegex = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
+  var lastIdx = 0;
+  var match;
+  while ((match = urlRegex.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      container.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+    }
+    var rawToken = match[0];
+    var cleanUrl = rawToken.replace(/[.,!?;:)\]}'"]+$/, '');
+    var trailing = rawToken.slice(cleanUrl.length);
+    var href = /^https?:\/\//i.test(cleanUrl) ? cleanUrl : ('https://' + cleanUrl);
+
+    var a = document.createElement('a');
+    a.className = 'msg-link';
+    a.href = href;
+    a.textContent = cleanUrl;
+    a.title = href;
+    a.addEventListener('click', function(ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openExternalUrl(this.href);
+    });
+    container.appendChild(a);
+    if (trailing) container.appendChild(document.createTextNode(trailing));
+    lastIdx = match.index + rawToken.length;
+  }
+  if (lastIdx < text.length) {
+    container.appendChild(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+document.addEventListener('click', function(e) {
+  var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  if (a && /^https?:\/\//i.test(a.getAttribute('href') || '')) {
+    e.preventDefault();
+    e.stopPropagation();
+    openExternalUrl(a.getAttribute('href'));
+  }
+});
 
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B';
@@ -1972,8 +2028,8 @@ function renderSidebarSublist() {
   }
 
   var onlineCount = Object.values(peersMap).filter(function(p){ return !isBlocked(p.device_id); }).length;
-  var badgeNearby = document.getElementById('badge-nearby-count');
-  if (badgeNearby) badgeNearby.textContent = String(onlineCount);
+  var devCountLbl = document.getElementById('sidebar-devices-count');
+  if (devCountLbl) devCountLbl.textContent = onlineCount > 0 ? ('Devices · ' + onlineCount + ' online') : 'Devices';
 
   var totalUnread = 0;
   Object.values(unreadCounts).forEach(function(c){ totalUnread += (c || 0); });
@@ -2061,6 +2117,7 @@ function renderSidebarSublist() {
     row.appendChild(starBtn);
 
     row.addEventListener('click', function() {
+      switchView('view-messages');
       selectPeer(peer.device_id);
       if (isNarrowScreen()) setDrawerOpen(false);
     });
@@ -2440,7 +2497,7 @@ function createMessageElement(msg) {
     bubble.appendChild(qDiv);
   }
   var contentSpan = document.createElement('span');
-  contentSpan.innerHTML = linkify(msg.content);
+  appendLinkifiedText(contentSpan, msg.content);
   bubble.appendChild(contentSpan);
   if (msg.is_edited && !msg.is_deleted) {
     var ed = document.createElement('span');
@@ -3201,6 +3258,31 @@ document.getElementById('btn-clear-staged').addEventListener('click', function()
   renderStagedFiles();
 });
 
+var btnSidebarRescan = document.getElementById('btn-sidebar-rescan');
+if (btnSidebarRescan) {
+  btnSidebarRescan.addEventListener('click', function() {
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke('rescan_network').then(function(devs) {
+        if (Array.isArray(devs)) {
+          var nextMap = {};
+          devs.forEach(function(d){ nextMap[d.device_id] = d; knownPeersMap[d.device_id] = d; });
+          peersMap = nextMap;
+          renderSidebarSublist();
+        }
+        showToast('Scanned local network');
+      }).catch(console.error);
+    }
+  });
+}
+var btnSidebarAddIp = document.getElementById('btn-sidebar-add-ip');
+if (btnSidebarAddIp) {
+  btnSidebarAddIp.addEventListener('click', function() { modalAddIp.classList.add('show'); });
+}
+var btnSendBack = document.getElementById('btn-send-back-to-chat');
+if (btnSendBack) {
+  btnSendBack.addEventListener('click', function() { switchView('view-messages'); });
+}
+
 btnSendStaged.addEventListener('click', function() {
   var targetId = sendFilesRecipientSelect.value || activePeerId;
   if (!targetId || !peersMap[targetId]) { showToast('Please select an online recipient device.'); return; }
@@ -3209,7 +3291,8 @@ btnSendStaged.addEventListener('click', function() {
   stagedFiles.forEach(function(f){ sendOneFile(targetId, f.path); });
   stagedFiles = [];
   renderStagedFiles();
-  switchView('view-transfers');
+  switchView('view-messages');
+  selectPeer(targetId);
 });
 
 if (sendFilesDropzone) {
@@ -3934,7 +4017,8 @@ if (window.__TAURI__ && window.__TAURI__.core) {
     window.__TAURI__.core.invoke('get_known_peers').catch(function(){ return []; }),
     window.__TAURI__.core.invoke('get_nearby_devices').catch(function(){ return []; }),
     window.__TAURI__.core.invoke('get_unread_badges').catch(function(){ return {}; }),
-    window.__TAURI__.core.invoke('consume_pending_send_files').catch(function(){ return []; })
+    window.__TAURI__.core.invoke('consume_pending_send_files').catch(function(){ return []; }),
+    window.__TAURI__.core.invoke('consume_pending_open_peer').catch(function(){ return null; })
   ]).then(function(results) {
     if (results[0]) updateMyPresenceUI(results[0]);
     (results[1] || []).forEach(function(kp){ knownPeersMap[kp.device_id] = kp; });
@@ -3942,7 +4026,13 @@ if (window.__TAURI__ && window.__TAURI__.core) {
     unreadCounts = results[3] || {};
     renderSidebarSublist();
     var all = combinedPeers();
-    if (!activePeerId && all.length > 0) selectPeer(all[0].device_id);
+    var notifPeerId = results[5];
+    if (notifPeerId) {
+      switchView('view-messages');
+      selectPeer(notifPeerId);
+    } else if (!activePeerId && all.length > 0) {
+      selectPeer(all[0].device_id);
+    }
 
     var initialSendPaths = results[4] || [];
     if (initialSendPaths.length > 0) {
@@ -4072,6 +4162,15 @@ if (window.__TAURI__ && window.__TAURI__.core) {
         }
       }
       scheduleRender(false);
+    });
+
+    window.__TAURI__.event.listen('open_peer_chat', function(ev) {
+      var peerId = ev.payload;
+      if (peerId) {
+        switchView('view-messages');
+        selectPeer(peerId);
+        if (isNarrowScreen()) setDrawerOpen(false);
+      }
     });
 
     window.__TAURI__.event.listen('open_send_files', function(ev) {

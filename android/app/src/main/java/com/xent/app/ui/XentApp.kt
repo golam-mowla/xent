@@ -12,8 +12,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,9 +143,12 @@ fun XentAppScreen(
     engine: XentEngine,
     shareQueue: StateFlow<IncomingShareRequest?> = MutableStateFlow(null),
     onConsumeShare: () -> Unit = {},
+    openPeerQueue: StateFlow<String?> = MutableStateFlow(null),
+    onConsumeOpenPeer: () -> Unit = {},
     onToggleBackgroundService: (Boolean) -> Unit = {},
     onOpenReceivedFile: (String) -> String?,
-    onShareReceivedFile: (String) -> String? = { null }
+    onShareReceivedFile: (String) -> String? = { null },
+    onOpenUrl: (String) -> String? = { null }
 ) {
     val settings by engine.store.settingsFlow.collectAsState()
     val peers by engine.store.peersFlow.collectAsState()
@@ -147,6 +157,7 @@ fun XentAppScreen(
     val incomingOffer by engine.store.incomingOfferFlow.collectAsState()
     val typingMap by engine.store.typingFlow.collectAsState()
     val pendingShare by shareQueue.collectAsState()
+    val pendingOpenPeer by openPeerQueue.collectAsState()
 
     var currentTab by remember { mutableStateOf(XentTab.MESSAGES) }
     var activePeerId by remember { mutableStateOf<String?>(null) }
@@ -159,6 +170,14 @@ fun XentAppScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pendingOpenPeer) {
+        val pid = pendingOpenPeer ?: return@LaunchedEffect
+        currentTab = XentTab.MESSAGES
+        activePeerId = pid
+        engine.markThreadRead(pid)
+        onConsumeOpenPeer()
+    }
 
     LaunchedEffect(pendingShare) {
         val share = pendingShare ?: return@LaunchedEffect
@@ -368,7 +387,11 @@ fun XentAppScreen(
                             }
                         },
                         onRenamePeer = { newNick -> engine.store.setPeerNickname(chatPeerId, newNick) },
-                        onClearChat = { engine.store.clearThread(chatPeerId) }
+                        onClearChat = { engine.store.clearThread(chatPeerId) },
+                        onOpenUrl = { url ->
+                            val err = onOpenUrl(url)
+                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
                     )
                 } else {
                     when (currentTab) {
@@ -764,7 +787,8 @@ private fun ChatThreadScreen(
     onShareFile: (String) -> Unit,
     onToggleFavorite: () -> Unit,
     onRenamePeer: (String) -> Unit,
-    onClearChat: () -> Unit
+    onClearChat: () -> Unit,
+    onOpenUrl: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
@@ -1024,11 +1048,52 @@ private fun ChatThreadScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            val linkColor = if (msg.isDeleted) fg.copy(alpha = 0.65f) else fg
+                            val urlRegex = remember { Regex("""((?:https?://|www\.)[^\s<>"']+)""", RegexOption.IGNORE_CASE) }
+                            val annotated = remember(msg.content, msg.isDeleted, linkColor) {
+                                buildAnnotatedString {
+                                    if (msg.isDeleted) {
+                                        append(msg.content)
+                                    } else {
+                                        var cursor = 0
+                                        for (m in urlRegex.findAll(msg.content)) {
+                                            if (m.range.first > cursor) {
+                                                append(msg.content.substring(cursor, m.range.first))
+                                            }
+                                            val raw = m.value
+                                            val clean = raw.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"')
+                                            val trailing = raw.substring(clean.length)
+                                            val norm = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+                                            pushStringAnnotation(tag = "URL", annotation = norm)
+                                            withStyle(SpanStyle(textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)) {
+                                                append(clean)
+                                            }
+                                            pop()
+                                            if (trailing.isNotEmpty()) append(trailing)
+                                            cursor = m.range.last + 1
+                                        }
+                                        if (cursor < msg.content.length) append(msg.content.substring(cursor))
+                                    }
+                                }
+                            }
+                            var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
                             Text(
-                                text = msg.content,
-                                color = if (msg.isDeleted) fg.copy(alpha = 0.65f) else fg,
+                                text = annotated,
+                                color = linkColor,
                                 fontStyle = if (msg.isDeleted) FontStyle.Italic else FontStyle.Normal,
-                                fontSize = 15.sp
+                                fontSize = 15.sp,
+                                onTextLayout = { layoutResult = it },
+                                modifier = Modifier.pointerInput(msg.id, msg.content) {
+                                    detectTapGestures(
+                                        onLongPress = { menuMessage = msg },
+                                        onTap = { pos ->
+                                            val layout = layoutResult ?: return@detectTapGestures
+                                            val offset = layout.getOffsetForPosition(pos)
+                                            annotated.getStringAnnotations("URL", offset, offset)
+                                                .firstOrNull()?.let { ann -> onOpenUrl(ann.item) }
+                                        }
+                                    )
+                                }
                             )
                             Spacer(Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {

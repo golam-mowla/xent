@@ -1,36 +1,105 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::AppHandle;
+
+pub struct PendingOpenPeerState(pub Mutex<Option<String>>);
+
+pub fn is_valid_external_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Open an HTTP/HTTPS URL safely in the user's system default browser (zero shell/cmd/PowerShell).
+pub fn open_url_in_browser(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !is_valid_external_url(trimmed) {
+        return Err("Only http:// and https:// links can be opened".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        return win_native::open_url_shell(trimmed);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = trimmed;
+        Ok(())
+    }
+}
 
 #[cfg(target_os = "windows")]
 mod win_native {
+    use super::PendingOpenPeerState;
     use std::path::{Path, PathBuf};
-    use windows::core::{HSTRING, PCWSTR};
+    use std::sync::{mpsc, Arc, OnceLock};
+    use tauri::{AppHandle, Emitter, Manager};
+    use windows::core::{IInspectable, Interface, HSTRING, PCWSTR};
     use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::Win32::Foundation::{PROPERTYKEY, S_FALSE, S_OK};
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
+        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-    use windows::core::Interface;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     const XENT_AUMID: &str = "com.xent.app";
     const STARTUP_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
     // System.AppUserModel.ID = {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5
     const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
-        fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1D5f3),
         pid: 5,
     };
 
     fn wide_z(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn open_url_shell(url: &str) -> Result<(), String> {
+        unsafe {
+            let verb = wide_z("open");
+            let url_w = wide_z(url);
+            let h = ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(url_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            if (h.0 as isize) <= 32 {
+                return Err(format!("Failed to open browser (ShellExecute code {:?})", h.0));
+            }
+            Ok(())
+        }
     }
 
     pub fn set_startup_run_key(enabled: bool, exe_path: &Path, minimized: bool) {
@@ -141,21 +210,110 @@ mod win_native {
         out
     }
 
-    pub fn show_native_toast(title: &str, body: &str) -> bool {
+    struct ToastJob {
+        app_handle: Option<AppHandle>,
+        peer_id: Option<String>,
+        title: String,
+        body: String,
+    }
+
+    /// Persistent WinRT MTA thread keeps COM/Activated event handlers alive for the app lifetime.
+    fn toast_sender() -> &'static mpsc::Sender<ToastJob> {
+        static TX: OnceLock<mpsc::Sender<ToastJob>> = OnceLock::new();
+        TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<ToastJob>();
+            std::thread::Builder::new()
+                .name("xent-toast-worker".to_string())
+                .spawn(move || unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    // Keep active ToastNotification references alive so Activated callbacks never get dropped.
+                    let mut recent_toasts: Vec<ToastNotification> = Vec::new();
+                    while let Ok(job) = rx.recv() {
+                        if let Some(toast) = dispatch_toast_on_mta(
+                            job.app_handle,
+                            job.peer_id,
+                            &job.title,
+                            &job.body,
+                        ) {
+                            recent_toasts.push(toast);
+                            if recent_toasts.len() > 24 {
+                                recent_toasts.remove(0);
+                            }
+                        }
+                    }
+                    CoUninitialize();
+                })
+                .expect("spawn toast worker");
+            tx
+        })
+    }
+
+    fn dispatch_toast_on_mta(
+        app_handle: Option<AppHandle>,
+        peer_id: Option<String>,
+        title: &str,
+        body: &str,
+    ) -> Option<ToastNotification> {
+        if let Some(toast) = build_and_show_toast(&app_handle, &peer_id, title, body) {
+            return Some(toast);
+        }
+        ensure_start_menu_shortcut();
+        build_and_show_toast(&app_handle, &peer_id, title, body)
+    }
+
+    fn build_and_show_toast(
+        app_handle: &Option<AppHandle>,
+        peer_id: &Option<String>,
+        title: &str,
+        body: &str,
+    ) -> Option<ToastNotification> {
         let xml_str = format!(
             "<toast><visual><binding template='ToastGeneric'><text>{}</text><text>{}</text></binding></visual></toast>",
             escape_xml(title),
             escape_xml(body)
         );
-        let run = || -> windows::core::Result<()> {
-            let doc = XmlDocument::new()?;
-            doc.LoadXml(&HSTRING::from(xml_str))?;
-            let toast = ToastNotification::CreateToastNotification(&doc)?;
-            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(XENT_AUMID))?;
-            notifier.Show(&toast)?;
-            Ok(())
-        };
-        run().is_ok()
+        let doc = XmlDocument::new().ok()?;
+        doc.LoadXml(&HSTRING::from(xml_str)).ok()?;
+        let toast = ToastNotification::CreateToastNotification(&doc).ok()?;
+
+        if let Some(handle) = app_handle.clone() {
+            let pid_opt = peer_id.clone();
+            let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
+                if let Some(ref pid) = pid_opt {
+                    if let Some(pending) = handle.try_state::<Arc<PendingOpenPeerState>>() {
+                        if let Ok(mut lock) = pending.0.lock() {
+                            *lock = Some(pid.clone());
+                        }
+                    }
+                    let _ = handle.emit("open_peer_chat", pid.clone());
+                }
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                Ok(())
+            });
+            let _ = toast.Activated(&handler);
+        }
+
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(XENT_AUMID)).ok()?;
+        notifier.Show(&toast).ok()?;
+        Some(toast)
+    }
+
+    pub fn enqueue_toast(app_handle: Option<AppHandle>, peer_id: Option<String>, title: String, body: String) {
+        let _ = toast_sender().send(ToastJob {
+            app_handle,
+            peer_id,
+            title,
+            body,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn show_native_toast_sync(title: &str, body: &str) -> bool {
+        dispatch_toast_on_mta(None, None, title, body).is_some()
     }
 }
 
@@ -333,22 +491,24 @@ pub fn sync_send_to_shortcut(enabled: bool) {
 }
 
 /// Fire a real native OS desktop notification directly in-process (zero PowerShell).
-pub fn send_os_notification(title: String, body: String) {
+/// Clicking the toast focuses Xent and opens `peer_id` chat directly.
+pub fn send_os_notification(
+    app_handle: Option<AppHandle>,
+    peer_id: Option<String>,
+    title: String,
+    body: String,
+) {
     let clean_title: String = title.chars().take(100).collect();
     let clean_body: String = body.chars().take(240).collect();
 
     #[cfg(target_os = "windows")]
     {
-        std::thread::spawn(move || {
-            if !win_native::show_native_toast(&clean_title, &clean_body) {
-                win_native::ensure_start_menu_shortcut();
-                let _ = win_native::show_native_toast(&clean_title, &clean_body);
-            }
-        });
+        win_native::enqueue_toast(app_handle, peer_id, clean_title, clean_body);
     }
 
     #[cfg(target_os = "macos")]
     {
+        let _ = (app_handle, peer_id);
         std::thread::spawn(move || {
             let script = format!(
                 "display notification \"{}\" with title \"{}\"",
@@ -363,6 +523,7 @@ pub fn send_os_notification(title: String, body: String) {
 
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
+        let _ = (app_handle, peer_id);
         std::thread::spawn(move || {
             let _ = std::process::Command::new("notify-send")
                 .args([&clean_title, &clean_body])
@@ -372,13 +533,22 @@ pub fn send_os_notification(title: String, body: String) {
 
     #[cfg(target_os = "android")]
     {
-        let _ = (clean_title, clean_body);
+        let _ = (app_handle, peer_id, clean_title, clean_body);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_url_validation_allows_http_and_https_only() {
+        assert!(is_valid_external_url("https://github.com/golam-mowla/xent"));
+        assert!(is_valid_external_url("HTTP://192.168.1.1:8080/test"));
+        assert!(!is_valid_external_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_valid_external_url("javascript:alert(1)"));
+        assert!(!is_valid_external_url(""));
+    }
 
     #[test]
     fn constant_time_eq_verifies_tokens() {
@@ -414,10 +584,9 @@ mod tests {
         assert!(lnk.exists(), "Native COM IShellLinkW must create .lnk file");
         let _ = std::fs::remove_file(&lnk);
 
-        // Verify WinRT XmlDocument + ToastNotificationManager creation works on a spawned thread
         let ok = std::thread::spawn(|| {
             win_native::ensure_start_menu_shortcut();
-            win_native::show_native_toast("Xent Test", "Native WinRT notification check")
+            win_native::show_native_toast_sync("Xent Test", "Native WinRT notification check")
         })
         .join()
         .unwrap();

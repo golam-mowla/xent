@@ -445,3 +445,17 @@
 - **Foreground LAN Service (`XentForegroundService`)**: Shared `XentRuntime` singleton keeps LAN HTTP/UDP reachable in background with toggleable persistent notification and Stop action.
 - **Android Rich Chat & Transfers**: Inline image thumbnails + fullscreen lightbox, `Today`/`Yesterday` date dividers, 5-emoji reactions (`👍 ❤️ 🔥 😂 🎉`), chat overflow menu (`Favorite`, `Rename`, `Copy IP`, `Clear Chat`), public `MediaStore.Downloads` (`Downloads/Xent`) mirroring, transfer ETA readouts, Retry, and Share buttons, plus local LAN IP diagnostics.
 - **Desktop Maturity Upgrades**: Native `--minimized` system tray startup flag (`start_minimized`), and **Export Chat Transcript** (`.txt` via `export_chat_history`) directly from the chat header.
+
+---
+
+## Phase 19 (v1.0.1): Clean Sidebar Navigation, Notification Deep-Linking, External Browser Links & Copy Cleanup (Completed)
+
+### What Works
+- **Clean Sidebar & Automatic New-Device Discovery**: Removed the redundant left-sidebar workspace navigation buttons (`Messages`, `Nearby`, `Send Files`, `Transfers`) so the desktop sidebar presents a focused `Devices` toolbar (`Rescan`, `+ IP`), search input, and automatic live peer conversation list.
+- **Notification Click Deep-Linking**:
+  - **Windows Desktop**: Persistent WinRT MTA toast dispatcher keeps `ToastNotification::Activated` handlers active, focuses/unminimizes the main window, stores pending peer IDs (`PendingOpenPeerState`), and emits `open_peer_chat` to jump directly into the sender's chat thread.
+  - **Android**: Incoming message, file offer, and file completion notifications attach `open_peer_id` via `MainActivity` (`onCreate` / `onNewIntent`) to navigate straight to the sender's conversation and mark it read.
+- **External Browser URL Launching**:
+  - **Desktop**: Added `open_external_url` Tauri command backed by safe `http://`/`https://` validation and Win32 `ShellExecuteW` (macOS `open`, Linux `xdg-open`), with DOM-safe `appendLinkifiedText` and delegated anchor click handling.
+  - **Android**: Added `AnnotatedString` URL detection inside chat bubbles opening clicked links via `Intent.ACTION_VIEW` in the default browser while preserving long-press message actions.
+- **UI Copy Cleanup**: Removed AI-assistant/tagline references from the Desktop About view and bumped desktop & Android versions to `v1.0.1`.

@@ -388,7 +388,12 @@ async fn message_handler(
             if state.live_settings().desktop_notifications {
                 let title = format!("New message from {}", chat_msg.sender_name);
                 let body = chat_msg.content.clone();
-                crate::os_integration::send_os_notification(title, body);
+                crate::os_integration::send_os_notification(
+                    Some(handle.clone()),
+                    Some(chat_msg.thread_peer_id.clone()),
+                    title,
+                    body,
+                );
             }
             if let Some(window) = handle.get_webview_window("main") {
                 if !window.is_focused().unwrap_or(false) {
@@ -627,7 +632,12 @@ async fn file_request_handler(
             let verb = if auto_accept { "Receiving file" } else { "Incoming file offer" };
             let title = format!("{} from {}", verb, req.sender_name);
             let body = format!("{} ({})", safe_name, format_file_size_label(req.file_size));
-            crate::os_integration::send_os_notification(title, body);
+            crate::os_integration::send_os_notification(
+                Some(handle.clone()),
+                Some(req.sender_id.clone()),
+                title,
+                body,
+            );
         }
         if let Some(window) = handle.get_webview_window("main") {
             if !window.is_focused().unwrap_or(false) {

@@ -489,6 +489,8 @@ impl TransferManager {
                         .unwrap_or(true);
                     if enabled {
                         crate::os_integration::send_os_notification(
+                            Some(handle.clone()),
+                            Some(updated.peer_id.clone()),
                             format!("File received from {}", updated.sender_name),
                             updated.file_name.clone(),
                         );

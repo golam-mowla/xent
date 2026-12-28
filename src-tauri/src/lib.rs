@@ -244,6 +244,21 @@ fn consume_pending_send_files(
 }
 
 #[tauri::command]
+fn consume_pending_open_peer(
+    pending: State<'_, Arc<os_integration::PendingOpenPeerState>>,
+) -> Option<String> {
+    if let Ok(mut lock) = pending.0.lock() {
+        return lock.take();
+    }
+    None
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    os_integration::open_url_in_browser(&url)
+}
+
+#[tauri::command]
 fn set_launch_on_startup(
     state: State<'_, Arc<SettingsState>>,
     enabled: bool,
@@ -338,6 +353,7 @@ pub fn run() {
         format!("inst-{}", initial_settings.instance_id)
     };
     let pending_send_files = Arc::new(server::PendingSendFilesState(std::sync::Mutex::new(cli_files)));
+    let pending_open_peer = Arc::new(os_integration::PendingOpenPeerState(std::sync::Mutex::new(None)));
     let local_ipc_token = Arc::new(server::LocalIpcTokenState(ipc_token));
 
     let cert = TlsCertificate::generate().expect("Failed to generate TLS certificate");
@@ -352,6 +368,7 @@ pub fn run() {
         .manage(cert)
         .manage(database)
         .manage(pending_send_files)
+        .manage(pending_open_peer)
         .manage(local_ipc_token)
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -488,6 +505,8 @@ pub fn run() {
             update_alias,
             update_settings,
             consume_pending_send_files,
+            consume_pending_open_peer,
+            open_external_url,
             set_launch_on_startup,
             set_start_minimized,
             set_send_to_menu,

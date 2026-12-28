@@ -43,8 +43,8 @@ object XentRuntime {
                 context = appCtx,
                 enableUdpDiscovery = true
             )
-            engine.onIncomingNotify = { title, body ->
-                showEventNotification(appCtx, engine, title, body)
+            engine.onIncomingNotify = { peerId, title, body ->
+                showEventNotification(appCtx, engine, peerId, title, body)
             }
             engine.onFileReceivedComplete = { filePath ->
                 XentMedia.mirrorToPublicDownloads(appCtx, File(filePath))
@@ -75,7 +75,7 @@ object XentRuntime {
         }
     }
 
-    fun showEventNotification(context: Context, engine: XentEngine, title: String, body: String) {
+    fun showEventNotification(context: Context, engine: XentEngine, peerId: String?, title: String, body: String) {
         if (!engine.store.getSettings().soundEnabled) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -85,9 +85,11 @@ object XentRuntime {
         }
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!peerId.isNullOrBlank()) putExtra("open_peer_id", peerId)
         }
+        val reqCode = (peerId ?: title).hashCode()
         val pi = PendingIntent.getActivity(
-            context, 0, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            context, reqCode, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(context, EVENTS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_xent)

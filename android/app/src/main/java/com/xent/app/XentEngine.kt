@@ -69,7 +69,7 @@ class XentEngine(
     private var multicastLock: WifiManager.MulticastLock? = null
     private var udpSocket: MulticastSocket? = null
 
-    var onIncomingNotify: ((title: String, body: String) -> Unit)? = null
+    var onIncomingNotify: ((peerId: String?, title: String, body: String) -> Unit)? = null
     var onFileReceivedComplete: ((filePath: String) -> Unit)? = null
 
     val boundPort: Int
@@ -182,7 +182,7 @@ class XentEngine(
             )
             val isNew = store.saveIncomingMessage(msg)
             if (isNew) {
-                onIncomingNotify?.invoke(senderName, content)
+                onIncomingNotify?.invoke(senderId, senderName, content)
             }
             return XentHttpServer.HttpResponse.okJson(
                 JSONObject()
@@ -276,7 +276,7 @@ class XentEngine(
                 closeReceiveFile(transferId)
             }
             if (!autoAccept) {
-                onIncomingNotify?.invoke("Incoming file from $senderName", "$fileName (${XentFormat.formatBytes(fileSize)})")
+                onIncomingNotify?.invoke(senderId, "Incoming file from $senderName", "$fileName (${XentFormat.formatBytes(fileSize)})")
             }
             return XentHttpServer.HttpResponse.okJson(
                 JSONObject()
@@ -329,7 +329,7 @@ class XentEngine(
             if (done) {
                 closeReceiveFile(transferId)
                 updated?.filePath?.let { p -> onFileReceivedComplete?.invoke(p) }
-                updated?.let { onIncomingNotify?.invoke("File received from ${it.senderName}", it.fileName) }
+                updated?.let { onIncomingNotify?.invoke(it.senderId, "File received from ${it.senderName}", it.fileName) }
             }
             return XentHttpServer.HttpResponse.okJson(
                 JSONObject().put("success", true).put("transferred", newTransferred)

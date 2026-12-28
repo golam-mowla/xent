@@ -25,6 +25,7 @@ data class IncomingShareRequest(
 class MainActivity : ComponentActivity() {
     private lateinit var engine: XentEngine
     private val shareQueue = MutableStateFlow<IncomingShareRequest?>(null)
+    private val openPeerQueue = MutableStateFlow<String?>(null)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -43,12 +44,15 @@ class MainActivity : ComponentActivity() {
                 engine = engine,
                 shareQueue = shareQueue,
                 onConsumeShare = { shareQueue.value = null },
+                openPeerQueue = openPeerQueue,
+                onConsumeOpenPeer = { openPeerQueue.value = null },
                 onToggleBackgroundService = { enabled ->
                     engine.store.updateSettings { it.copy(backgroundService = enabled) }
                     XentRuntime.syncForegroundService(applicationContext, enabled)
                 },
                 onOpenReceivedFile = { path -> openLocalFile(path) },
-                onShareReceivedFile = { path -> XentMedia.shareLocalFile(this, path) }
+                onShareReceivedFile = { path -> XentMedia.shareLocalFile(this, path) },
+                onOpenUrl = { rawUrl -> openExternalBrowser(rawUrl) }
             )
         }
     }
@@ -71,6 +75,9 @@ class MainActivity : ComponentActivity() {
 
     private fun processShareIntent(intent: Intent?) {
         intent ?: return
+        intent.getStringExtra("open_peer_id")?.takeIf { it.isNotBlank() }?.let { pid ->
+            openPeerQueue.value = pid
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -114,4 +121,14 @@ class MainActivity : ComponentActivity() {
             null
         }.getOrElse { it.message ?: "No app available to open file" }
     }
+
+    private fun openExternalBrowser(rawUrl: String): String? = runCatching {
+        val normalized = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+            rawUrl
+        } else {
+            "https://$rawUrl"
+        }
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+        null
+    }.getOrElse { it.message ?: "No browser found to open link" }
 }

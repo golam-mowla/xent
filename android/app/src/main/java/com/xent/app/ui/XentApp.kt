@@ -1,5 +1,6 @@
 package com.xent.app.ui
 
+import androidx.activity.compose.BackHandler
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -85,6 +88,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -164,6 +169,7 @@ fun XentAppScreen(
 
     var activePeerId by remember { mutableStateOf<String?>(null) }
     var sidebarOpenNarrow by remember { mutableStateOf(true) }
+    var homeTab by remember { mutableStateOf(0) }
     var sidebarCollapsedWide by remember { mutableStateOf(false) }
     var stagedByPeer by remember { mutableStateOf<Map<String, List<QueuedUploadSource>>>(emptyMap()) }
     var sharedFilesPendingRecipient by remember { mutableStateOf<List<QueuedUploadSource>?>(null) }
@@ -339,7 +345,7 @@ fun XentAppScreen(
                                 isTyping = (typingMap[chatPeerId] ?: 0L) > System.currentTimeMillis() - 3500L,
                                 showSidebarToggle = !isWide || sidebarCollapsedWide,
                                 onToggleSidebar = {
-                                    if (isWide) sidebarCollapsedWide = false else sidebarOpenNarrow = true
+                                    if (isWide) sidebarCollapsedWide = false else { sidebarOpenNarrow = true; homeTab = 0 }
                                 },
                                 onSendMessage = { txt, quote -> engine.sendMessage(chatPeerId, txt, quote) },
                                 onSendStagedFiles = { files ->
@@ -472,34 +478,64 @@ fun XentAppScreen(
                         renderMainPane(Modifier.weight(1f).fillMaxHeight())
                     }
                 } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    BackHandler(enabled = !sidebarOpenNarrow) {
+                        sidebarOpenNarrow = true
+                        homeTab = 0
+                    }
+                    if (!sidebarOpenNarrow) {
                         renderMainPane(Modifier.fillMaxSize())
-
-                        AnimatedVisibility(
-                            visible = sidebarOpenNarrow,
-                            enter = fadeIn(),
-                            exit = fadeOut()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.35f))
-                                    .clickable { sidebarOpenNarrow = false }
-                            )
-                        }
-
-                        AnimatedVisibility(
-                            visible = sidebarOpenNarrow,
-                            enter = slideInHorizontally(initialOffsetX = { -it }),
-                            exit = slideOutHorizontally(targetOffsetX = { -it })
-                        ) {
-                            Row(modifier = Modifier.fillMaxHeight()) {
-                                renderSidebar(Modifier.width(280.dp).fillMaxHeight(), true)
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .fillMaxHeight()
-                                        .background(MaterialTheme.colorScheme.outline)
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (homeTab == 0) {
+                                    renderSidebar(Modifier.fillMaxSize(), false)
+                                } else {
+                                    var nameDraft by remember(settings.alias) { mutableStateOf(settings.alias) }
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text("Profile", style = MaterialTheme.typography.headlineSmall)
+                                        OutlinedTextField(
+                                            value = nameDraft,
+                                            onValueChange = { nameDraft = it },
+                                            label = { Text("Your name (others see this)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            enabled = nameDraft.isNotBlank() && nameDraft.trim() != settings.alias,
+                                            onClick = {
+                                                engine.store.updateSettings { it.copy(alias = nameDraft.trim()) }
+                                                Toast.makeText(context, "Name saved", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Save") }
+                                        OutlinedButton(
+                                            onClick = { showPresenceDialog = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Change status") }
+                                    }
+                                }
+                            }
+                            NavigationBar {
+                                NavigationBarItem(
+                                    selected = homeTab == 0,
+                                    onClick = { homeTab = 0 },
+                                    icon = { Icon(Icons.Default.Devices, contentDescription = null) },
+                                    label = { Text("Chats") }
+                                )
+                                NavigationBarItem(
+                                    selected = homeTab == 1,
+                                    onClick = { homeTab = 1 },
+                                    icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                    label = { Text("Profile") }
+                                )
+                                NavigationBarItem(
+                                    selected = false,
+                                    onClick = { showSettings = true },
+                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    label = { Text("Settings") }
                                 )
                             }
                         }
@@ -1094,7 +1130,7 @@ private fun DevicesSidebarPanel(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
-                                        if (selected) MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                        if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
                                         else Color.Transparent
                                     )
                                     .combinedClickable(
@@ -1397,7 +1433,7 @@ private fun ChatThreadScreen(
             navigationIcon = {
                 if (showSidebarToggle) {
                     IconButton(onClick = onToggleSidebar) {
-                        Icon(Icons.Default.Menu, contentDescription = "Devices")
+                        Icon(if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 520) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Menu, contentDescription = "Devices")
                     }
                 }
             },
@@ -1642,7 +1678,7 @@ private fun ChatThreadScreen(
                                     color = fg.copy(alpha = 0.8f),
                                     modifier = Modifier
                                         .padding(bottom = 4.dp)
-                                        .background(Color.Black.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                                        .background(fg.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
                                         .padding(6.dp),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis

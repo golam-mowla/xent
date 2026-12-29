@@ -1,6 +1,6 @@
 [package]
 name = "xent"
-version = "1.0.4"
+version = "1.0.5"
 description = "Xent - Fast, lightweight LAN messenger and file sharing"
 authors = ["Golam Mowla"]
 license = "MIT"

@@ -1050,7 +1050,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v1.0.4</span>
+        <span class="brand-version" id="brand-version-tag">v1.0.5</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
@@ -1179,6 +1179,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
             <span id="typing-strip-text">Peer is typing...</span>
           </div>
 
+          <div id="composer-files" style="display:none;flex-direction:column;gap:4px;padding:4px 8px;font-size:12px"></div>
+
           <div class="composer-input-row">
             <button class="btn-icon" id="btn-composer-attach" title="Attach file(s) (Ctrl+Shift+A)"><i class="ti ti-paperclip"></i></button>
             <button class="btn-icon" id="btn-composer-emoji" title="Insert Emoji"><i class="ti ti-mood-smile"></i></button>
@@ -1190,7 +1192,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 
       <div id="chat-drag-overlay" style="display:none;position:absolute;inset:0;background:var(--bg-surface);opacity:0.95;z-index:50;flex-direction:column;align-items:center;justify-content:center;gap:12px;pointer-events:none">
         <i class="ti ti-cloud-upload" style="font-size:48px;color:var(--accent)"></i>
-        <p style="font-size:16px;font-weight:600">Drop files here to send</p>
+        <p style="font-size:16px;font-weight:600">Drop files here to attach</p>
         <p style="font-size:12px;color:var(--text-secondary)">Sending to <span id="drag-peer-name" style="color:var(--accent);font-weight:600">Device</span></p>
       </div>
 
@@ -1430,7 +1432,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.4</span></h2>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.5</span></h2>
           <p style="font-size:12px;color:var(--text-secondary)">Fast, local-network messaging and file sharing.</p>
         </div>
 
@@ -2070,9 +2072,9 @@ function renderSidebarSublist() {
 
   // Sort: Online + Favorites first, then online, then offline recent
   peerList.sort(function(a, b) {
-    if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
     var fa = isFavorite(a.device_id) ? 0 : 1, fb = isFavorite(b.device_id) ? 0 : 1;
     if (fa !== fb) return fa - fb;
+    if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
     return peerLabel(a).toLowerCase().localeCompare(peerLabel(b).toLowerCase());
   });
 
@@ -2178,6 +2180,7 @@ function selectPeer(peerId, keepTimeline) {
   var isOnline = !!(peerId && peersMap[peerId]);
 
   renderSidebarSublist();
+  renderComposerFiles();
 
   if (chatActionsGroup) chatActionsGroup.style.display = peer ? 'flex' : 'none';
   if (!peer) {
@@ -2265,6 +2268,7 @@ function deleteDeviceAccount(id) {
       delete peersMap[id];
       delete knownPeersMap[id];
       delete unreadCounts[id];
+      delete composerFiles[id];
       Object.keys(activeTransfers).forEach(function(k) {
         if (activeTransfers[k] && activeTransfers[k].peer_id === id) delete activeTransfers[k];
       });
@@ -2827,11 +2831,51 @@ if (btnCancelReply) {
   });
 }
 
+// Files picked in chat wait here (per device) until Send is pressed
+var composerFiles = {};
+
+function attachFiles(peerId, paths) {
+  if (!peerId || !paths || !paths.length) return;
+  var list = composerFiles[peerId] || [];
+  paths.forEach(function(p){ if (list.indexOf(p) === -1) list.push(p); });
+  composerFiles[peerId] = list;
+  renderComposerFiles();
+}
+
+function renderComposerFiles() {
+  var box = document.getElementById('composer-files');
+  if (!box) return;
+  var list = composerFiles[activePeerId] || [];
+  box.innerHTML = '';
+  box.style.display = list.length ? 'flex' : 'none';
+  list.forEach(function(path, i) {
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+    var name = document.createElement('span');
+    name.textContent = '📎 ' + path.split(/[\\/]/).pop();
+    var rm = document.createElement('button');
+    rm.className = 'btn-icon';
+    rm.title = 'Remove file';
+    rm.innerHTML = '<i class="ti ti-x"></i>';
+    rm.addEventListener('click', function(){ list.splice(i, 1); renderComposerFiles(); });
+    row.appendChild(name); row.appendChild(rm); box.appendChild(row);
+  });
+}
+
 function sendMessage() {
   if (!composerTextarea) return;
   var text = composerTextarea.value.trim();
-  if (!text) return;
+  var files = composerFiles[activePeerId] || [];
+  if (!text && !files.length) return;
   if (!activePeerId) { showToast('Select a device first'); return; }
+  if (files.length) {
+    if (!peersMap[activePeerId]) { showToast('Device is offline; connect first to send files.'); return; }
+    var target = activePeerId;
+    delete composerFiles[target];
+    renderComposerFiles();
+    files.forEach(function(p){ sendOneFile(target, p); });
+    if (!text) return;
+  }
 
   var quoteToSend = currentQuote ? (currentQuote.author + ': ' + currentQuote.content) : null;
   composerTextarea.value = '';
@@ -3011,8 +3055,9 @@ function triggerFilePicker() {
     if (peerKeys.length === 1) selectPeer(peerKeys[0]);
     else { showToast('Select an online device first'); return; }
   }
+  var targetPeerId = activePeerId;
   window.__TAURI__.core.invoke('pick_files_to_send').then(function(paths) {
-    if (paths && paths.length > 0) paths.forEach(function(p){ sendOneFile(activePeerId, p); });
+    attachFiles(targetPeerId, paths);
   }).catch(console.error);
 }
 
@@ -3062,18 +3107,21 @@ if (viewMessages) {
 // Clipboard Paste Image
 window.addEventListener('paste', function(e) {
   if (!activePeerId || !peersMap[activePeerId]) return;
-  var items = (e.clipboardData || e.originalEvent.clipboardData).items;
-  for (var index in items) {
-    var item = items[index];
+  var targetPeerId = activePeerId;
+  var cd = e.clipboardData || (e.originalEvent && e.originalEvent.clipboardData);
+  if (!cd || !cd.items) return;
+  for (var idx = 0; idx < cd.items.length; idx++) {
+    var item = cd.items[idx];
     if (item && item.kind === 'file' && item.type.indexOf('image/') !== -1) {
       var blob = item.getAsFile();
+      if (!blob) continue;
+      var ext = item.type.split('/')[1] || 'png';
       var reader = new FileReader();
       reader.onload = function(evt) {
         var bytes = Array.from(new Uint8Array(evt.target.result));
-        var ext = item.type.split('/')[1] || 'png';
         if (window.__TAURI__ && window.__TAURI__.core) {
           window.__TAURI__.core.invoke('save_clipboard_image', { bytes: bytes, ext: ext }).then(function(path) {
-            sendOneFile(activePeerId, path);
+            attachFiles(targetPeerId, [path]);
           }).catch(console.error);
         }
       };
@@ -4148,7 +4196,7 @@ function handleOsDroppedPaths(paths) {
   if (currentView === 'view-send-files') {
     stagePaths(paths);
   } else if (activePeerId && peersMap[activePeerId]) {
-    paths.forEach(function(p){ sendOneFile(activePeerId, p); });
+    attachFiles(activePeerId, paths);
   } else {
     showToast('Select an online device first, or drop in Send Files.');
   }

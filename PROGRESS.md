@@ -491,3 +491,12 @@
 - **LSD-Style Startup Update Prompt (`ui/index.html`, `XentApp.kt`)**: Both Desktop and Android now check GitHub Releases automatically on launch and present a clean `Update Available` prompt showing `current → latest`, release notes, live download progress bar, **Update Now**, and **Later** buttons.
 - **Attachment Staging & Preview Before Sending on Android (`XentApp.kt`, `XentMedia.kt`)**: Selecting files via Attach or Share Sheet stages them into an interactive preview bar above the chat composer (image thumbnail or file icon, file name, size, and `X` remove button) and sends them together with any text when tapping the Send button.
 - **Exact PC-Matched Android Layout (`XentApp.kt`)**: Left Devices sidebar + Right Chat area (permanent side-by-side split on wide/landscape viewports, smooth slide-over left sidebar drawer on portrait phones matching Desktop's responsive layout) with zero Nearby, Send, or Transfers screens/buttons.
+
+---
+
+## Phase 23 (v1.0.5): Desktop Chat Attachment Staging, Grouped Favourite Lists & Async Bug Fixes (Completed)
+
+### What Works
+- **Android Sidebar Refinement (`XentApp.kt`)**: Compact 280dp drawer, header-integrated Rescan & Connect IP actions without redundant version badge/online-count rows, grouped `★ FAVOURITES` and `OTHER DEVICES` section headers, and favourite → online → name ordering.
+- **Desktop Chat Attachment Staging (`ui/index.html`)**: Files picked via Attach, drag-dropped onto Chat, or pasted from clipboard wait cleanly above the composer (`composerFiles`, isolated per peer) and send on Send or `Enter` (including files without text, while keeping attachments staged when offline); matches `★ Favourite → Online → Name` sidebar sorting.
+- **Reliability Fixes**: Captured `targetPeerId` across async file picker & clipboard image saves, guarded null `#composer-files`, cleared staged files on device deletion, and replaced fixed 150ms sleeps in `XentProtocolTest.kt` with polling.

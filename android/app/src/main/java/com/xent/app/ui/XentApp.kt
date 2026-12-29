@@ -494,7 +494,7 @@ fun XentAppScreen(
                             exit = slideOutHorizontally(targetOffsetX = { -it })
                         ) {
                             Row(modifier = Modifier.fillMaxHeight()) {
-                                renderSidebar(Modifier.width(268.dp).fillMaxHeight(), true)
+                                renderSidebar(Modifier.width(280.dp).fillMaxHeight(), true)
                                 Box(
                                     modifier = Modifier
                                         .width(1.dp)
@@ -983,15 +983,11 @@ private fun DevicesSidebarPanel(
                     id.contains(q, true)
             }
         }.sortedWith(
-            compareByDescending<Triple<String, Triple<PeerInfo?, String, Int>, Triple<Boolean, Boolean, Long>>> { it.third.first }
-                .thenByDescending { it.third.second }
-                .thenByDescending { it.third.third }
+            compareByDescending<Triple<String, Triple<PeerInfo?, String, Int>, Triple<Boolean, Boolean, Long>>> { it.third.second }
+                .thenByDescending { it.third.first }
                 .thenBy { it.second.second.lowercase() }
+                .thenBy { it.first }
         )
-    }
-
-    val onlineCount = remember(peers, settings.blockedPeers) {
-        peers.count { it.online && !settings.blockedPeers.contains(it.deviceId) }
     }
 
     Surface(
@@ -1003,7 +999,7 @@ private fun DevicesSidebarPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Image(
@@ -1018,54 +1014,17 @@ private fun DevicesSidebarPanel(
                     fontSize = 17.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(Modifier.width(6.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                ) {
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = onRescan, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rescan devices", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onConnectIp, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = "Connect by IP", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (showCollapseButton) {
-                    IconButton(onClick = onCollapseSidebar, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Collapse sidebar",
-                            modifier = Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    IconButton(onClick = onCollapseSidebar, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Collapse sidebar", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            // Toolbar: DEVICES · N ONLINE + Rescan + Connect IP
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (onlineCount > 0) "DEVICES · $onlineCount ONLINE" else "DEVICES",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onRescan, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Rescan devices", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = onConnectIp, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Add, contentDescription = "Connect by IP", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -1105,7 +1064,9 @@ private fun DevicesSidebarPanel(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    items(entries, key = { it.first }) { (peerId, info, state) ->
+                    items(entries, key = { it.first }) { entry ->
+                        val (peerId, info, state) = entry
+                        Column {
                         val (peer, name, unread) = info
                         val (online, isFav, lastSeenMs) = state
                         val rawAlias = peer?.alias ?: name
@@ -1114,6 +1075,17 @@ private fun DevicesSidebarPanel(
                             peer?.statusMessage?.takeIf { it.isNotBlank() } ?: formatPresenceLabel(peer?.status ?: "available")
                         } else {
                             "Offline · ${formatTimeAgoMs(lastSeenMs)}"
+                        }
+
+                        // Section label above the first row of each group
+                        val index = entries.indexOf(entry)
+                        if (index == 0 || entries[index - 1].third.second != isFav) {
+                            Text(
+                                text = if (isFav) "★ FAVOURITES" else "OTHER DEVICES",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp)
+                            )
                         }
 
                         Box {
@@ -1231,6 +1203,7 @@ private fun DevicesSidebarPanel(
                                     }
                                 )
                             }
+                        }
                         }
                     }
                 }

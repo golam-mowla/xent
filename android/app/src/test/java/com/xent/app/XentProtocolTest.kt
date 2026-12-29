@@ -99,22 +99,27 @@ class XentProtocolTest {
             assertTrue("NodeB should receive message", received)
             val msgId = nodeB.store.getMessages().first().id
 
+            suspend fun waitUntil(timeoutMs: Long = 3000L, cond: () -> Boolean): Boolean {
+                val steps = (timeoutMs / 50L).toInt().coerceAtLeast(1)
+                for (i in 0..steps) {
+                    if (cond()) return true
+                    delay(50)
+                }
+                return cond()
+            }
+
             nodeA.editMessage(peerB.deviceId, msgId, "Edited from Kotlin!")
-            delay(150)
-            assertTrue(nodeB.store.getMessages().first { it.id == msgId }.isEdited)
+            assertTrue(waitUntil { nodeB.store.getMessages().first { it.id == msgId }.isEdited })
             assertEquals("Edited from Kotlin!", nodeB.store.getMessages().first { it.id == msgId }.content)
 
             nodeA.toggleReaction(peerB.deviceId, msgId, "🔥")
-            delay(150)
-            assertTrue(nodeB.store.getMessages().first { it.id == msgId }.reactions["🔥"]?.contains("Android-A") == true)
+            assertTrue(waitUntil { nodeB.store.getMessages().first { it.id == msgId }.reactions["🔥"]?.contains("Android-A") == true })
 
             nodeB.markThreadRead(peerA.deviceId)
-            delay(150)
-            assertTrue(nodeA.store.getMessages().first { it.id == msgId }.status.startsWith("Read"))
+            assertTrue(waitUntil { nodeA.store.getMessages().first { it.id == msgId }.status.startsWith("Read") })
 
             nodeA.deleteMessage(peerB.deviceId, msgId)
-            delay(150)
-            assertTrue(nodeB.store.getMessages().first { it.id == msgId }.isDeleted)
+            assertTrue(waitUntil { nodeB.store.getMessages().first { it.id == msgId }.isDeleted })
 
             // 3. Large Multi-Chunk File Transfer (1.4 MB) with Manual Accept
             val payload = ByteArray(1_400_000) { idx -> ((idx * 29) % 251).toByte() }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -33,6 +34,23 @@ object XentMedia {
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         BitmapFactory.decodeFile(path, opts)
+    }.getOrNull()
+
+    fun loadUriThumbnail(context: Context, uriString: String, maxSizePx: Int = 256): Bitmap? = runCatching {
+        val uri = Uri.parse(uriString)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxSizePx || bounds.outHeight / sample > maxSizePx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
     }.getOrNull()
 
     /** Mirrors a completed download into public Downloads/Xent on Android 10+ so Gallery & Files show it. */

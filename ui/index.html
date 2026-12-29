@@ -1050,7 +1050,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v1.0.3</span>
+        <span class="brand-version" id="brand-version-tag">v1.0.4</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
@@ -1430,7 +1430,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.3</span></h2>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.4</span></h2>
           <p style="font-size:12px;color:var(--text-secondary)">Fast, local-network messaging and file sharing.</p>
         </div>
 
@@ -1540,6 +1540,34 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
     <div class="modal-footer">
       <button class="btn ghost" id="btn-cancel-confirm">Cancel</button>
       <button class="btn danger" id="btn-ok-confirm">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- UPDATE AVAILABLE PROMPT MODAL (LSD-style startup prompt) -->
+<div class="modal-overlay" id="modal-update-prompt">
+  <div class="modal-card" style="width:430px">
+    <div class="modal-header">
+      <div>
+        <h3 style="font-size:14px;font-weight:700">Update Available</h3>
+        <p id="update-prompt-subtitle" style="font-size:11.5px;color:var(--text-secondary);margin-top:2px"></p>
+      </div>
+      <button class="btn-icon" id="btn-close-update-prompt"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="modal-body">
+      <p id="update-prompt-msg" style="font-size:13px;color:var(--text-primary)"></p>
+      <p id="update-prompt-notes" style="font-size:12px;color:var(--text-secondary);white-space:pre-line;max-height:96px;overflow-y:auto"></p>
+      <div id="update-prompt-progress-wrap" style="display:none;flex-direction:column;gap:6px">
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-secondary)">
+          <span id="update-prompt-progress-label">Downloading...</span>
+          <span id="update-prompt-progress-pct">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="update-prompt-progress-bar"></div></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn ghost" id="btn-update-later">Later</button>
+      <button class="btn" id="btn-update-now">Update Now</button>
     </div>
   </div>
 </div>
@@ -3810,6 +3838,75 @@ var btnModalInstallUpdate = document.getElementById('btn-modal-install-update');
 var btnModalViewGithub = document.getElementById('btn-modal-view-github');
 var settingsBadge = document.getElementById('settings-badge');
 
+var modalUpdatePrompt = document.getElementById('modal-update-prompt');
+var updatePromptSubtitle = document.getElementById('update-prompt-subtitle');
+var updatePromptMsg = document.getElementById('update-prompt-msg');
+var updatePromptNotes = document.getElementById('update-prompt-notes');
+var updatePromptProgressWrap = document.getElementById('update-prompt-progress-wrap');
+var updatePromptProgressLabel = document.getElementById('update-prompt-progress-label');
+var updatePromptProgressPct = document.getElementById('update-prompt-progress-pct');
+var updatePromptProgressBar = document.getElementById('update-prompt-progress-bar');
+var btnUpdateLater = document.getElementById('btn-update-later');
+var btnUpdateNow = document.getElementById('btn-update-now');
+var startupUpdateDismissed = false;
+var startupPromptDownloading = false;
+
+function closeUpdatePrompt() {
+  if (modalUpdatePrompt) modalUpdatePrompt.classList.remove('show');
+  startupUpdateDismissed = true;
+}
+if (document.getElementById('btn-close-update-prompt')) {
+  document.getElementById('btn-close-update-prompt').addEventListener('click', closeUpdatePrompt);
+}
+if (btnUpdateLater) btnUpdateLater.addEventListener('click', closeUpdatePrompt);
+
+function openUpdatePromptModal(info) {
+  if (!modalUpdatePrompt || !info || !info.has_update) return;
+  if (updatePromptSubtitle) updatePromptSubtitle.textContent = 'v' + info.current_version + ' → v' + info.latest_version;
+  if (updatePromptMsg) {
+    updatePromptMsg.textContent = 'New version v' + info.latest_version + ' is available on GitHub. Do you want to download and install the update now?';
+  }
+  if (updatePromptNotes) {
+    updatePromptNotes.textContent = (info.release_notes || '').trim();
+    updatePromptNotes.style.display = (info.release_notes || '').trim() ? 'block' : 'none';
+  }
+  if (updatePromptProgressWrap) updatePromptProgressWrap.style.display = 'none';
+  if (btnUpdateNow) {
+    btnUpdateNow.disabled = false;
+    btnUpdateNow.textContent = info.download_url ? 'Update Now' : 'View Release';
+  }
+  modalUpdatePrompt.classList.add('show');
+}
+
+if (btnUpdateNow) {
+  btnUpdateNow.addEventListener('click', function() {
+    if (!activeUpdateInfo) return;
+    if (!activeUpdateInfo.download_url) {
+      var relUrl = activeUpdateInfo.release_url || 'https://github.com/golam-mowla/xent/releases';
+      window.__TAURI__.core.invoke('open_release_page', { url: relUrl }).catch(console.error);
+      closeUpdatePrompt();
+      return;
+    }
+    startupPromptDownloading = true;
+    btnUpdateNow.disabled = true;
+    btnUpdateNow.textContent = 'Downloading...';
+    if (updatePromptProgressWrap) updatePromptProgressWrap.style.display = 'flex';
+    if (updatePromptProgressBar) updatePromptProgressBar.style.width = '0%';
+    if (updatePromptProgressPct) updatePromptProgressPct.textContent = '0%';
+    if (updatePromptProgressLabel) updatePromptProgressLabel.textContent = 'Downloading update from GitHub...';
+
+    window.__TAURI__.core.invoke('start_update_download', {
+      downloadUrl: activeUpdateInfo.download_url,
+      expectedSize: activeUpdateInfo.asset_size || null
+    }).catch(function(err) {
+      startupPromptDownloading = false;
+      btnUpdateNow.disabled = false;
+      btnUpdateNow.textContent = 'Update Now';
+      if (updatePromptMsg) updatePromptMsg.textContent = 'Update failed: ' + err;
+    });
+  });
+}
+
 function checkUpdates(manual) {
   if (!window.__TAURI__ || !window.__TAURI__.core) return;
   if (manual) {
@@ -3841,7 +3938,7 @@ function checkUpdates(manual) {
         btnModalDownloadUpdate.disabled = !info.download_url;
       }
       if (btnModalInstallUpdate) btnModalInstallUpdate.style.display = 'none';
-      if (!manual) showToast('Update available: v' + info.latest_version + '. Check Settings > About.');
+      if (!manual && !startupUpdateDismissed) openUpdatePromptModal(info);
     } else {
       activeUpdateInfo = null;
       if (settingsBadge) settingsBadge.style.display = 'none';
@@ -3908,15 +4005,34 @@ if (window.__TAURI__ && window.__TAURI__.event) {
       var mb = (p.downloaded_bytes / 1048576).toFixed(1);
       var tot = p.total_bytes ? (p.total_bytes / 1048576).toFixed(1) + ' MB' : '';
       modalDownloadProgressLabel.textContent = 'Downloading: ' + mb + (tot ? ' / ' + tot : ' MB');
+      if (updatePromptProgressBar) updatePromptProgressBar.style.width = Math.min(100, Math.max(0, p.percent)) + '%';
+      if (updatePromptProgressPct) updatePromptProgressPct.textContent = Math.round(p.percent) + '%';
+      if (updatePromptProgressLabel) updatePromptProgressLabel.textContent = 'Downloading: ' + mb + (tot ? ' / ' + tot : ' MB');
     } else if (p.status === 'completed') {
       modalDownloadProgressLabel.textContent = 'Download complete!';
       btnModalDownloadUpdate.style.display = 'none';
       btnModalInstallUpdate.style.display = 'flex';
       btnModalInstallUpdate.disabled = false;
-      showToast('Update ready to install!');
+      if (startupPromptDownloading) {
+        startupPromptDownloading = false;
+        if (updatePromptProgressBar) updatePromptProgressBar.style.width = '100%';
+        if (updatePromptProgressPct) updatePromptProgressPct.textContent = '100%';
+        if (updatePromptProgressLabel) updatePromptProgressLabel.textContent = 'Launching installer...';
+        closeUpdatePrompt();
+        window.__TAURI__.core.invoke('install_update').catch(function(err) {
+          showToast('Install error: ' + err);
+        });
+      } else {
+        showToast('Update ready to install!');
+      }
     } else if (p.status === 'error') {
       modalDownloadProgressLabel.textContent = 'Error: ' + (p.error || 'Failed');
       btnModalDownloadUpdate.disabled = false;
+      if (startupPromptDownloading) {
+        startupPromptDownloading = false;
+        if (updatePromptProgressLabel) updatePromptProgressLabel.textContent = 'Error: ' + (p.error || 'Failed');
+        if (btnUpdateNow) { btnUpdateNow.disabled = false; btnUpdateNow.textContent = 'Update Now'; }
+      }
     }
   });
 }

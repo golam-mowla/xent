@@ -481,3 +481,13 @@
   - **Desktop (`discovery.rs`)**: Removed the `peers.is_empty()` guard in `run_subnet_scanner`, added periodic known-peer probing (`probe_known_peers_once`), full `/24` LAN probing (`probe_subnets_once`) even when other devices are online, and adapter-change re-probing.
   - **Android (`XentEngine.kt`)**: Fixed `startUdpListener` so Wi-Fi toggles/drops automatically rebind multicast sockets instead of exiting, added multi-subnet scanning across all active private IPv4 interfaces, and added startup + periodic known-peer/subnet probing.
 - **Unified Phone & PC UI (`XentApp.kt`)**: Replaced Android's 4-tab layout with the same single-screen Device list architecture as Desktop (Xent + version header, `DEVICES · N ONLINE` toolbar with Rescan and `+` Connect IP, Search, clean colored-avatar rows with status dots, unread badges, inline favorite stars, long-press context menu, and bottom My Profile / Presence / Theme / Settings footer).
+
+---
+
+## Phase 22 (v1.0.4): PC-Matched Android Split/Drawer UI, Attachment Staging Preview, LSD Startup Update Modal & Persistent APK Keystore (Completed)
+
+### What Works
+- **Persistent Android APK Signing Keystore**: Stored `XENT_ANDROID_KEYSTORE_BASE64` in GitHub Secrets and updated `.github/workflows/android.yml` to restore `~/.android/debug.keystore` so local builds and GitHub Actions CI APKs share one consistent signing certificate without update package conflicts.
+- **LSD-Style Startup Update Prompt (`ui/index.html`, `XentApp.kt`)**: Both Desktop and Android now check GitHub Releases automatically on launch and present a clean `Update Available` prompt showing `current → latest`, release notes, live download progress bar, **Update Now**, and **Later** buttons.
+- **Attachment Staging & Preview Before Sending on Android (`XentApp.kt`, `XentMedia.kt`)**: Selecting files via Attach or Share Sheet stages them into an interactive preview bar above the chat composer (image thumbnail or file icon, file name, size, and `X` remove button) and sends them together with any text when tapping the Send button.
+- **Exact PC-Matched Android Layout (`XentApp.kt`)**: Left Devices sidebar + Right Chat area (permanent side-by-side split on wide/landscape viewports, smooth slide-over left sidebar drawer on portrait phones matching Desktop's responsive layout) with zero Nearby, Send, or Transfers screens/buttons.

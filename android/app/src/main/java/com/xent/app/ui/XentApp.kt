@@ -6,6 +6,11 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,19 +19,15 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,10 +38,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -50,7 +51,6 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
@@ -59,9 +59,9 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -107,12 +107,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -157,23 +163,52 @@ fun XentAppScreen(
     val pendingOpenPeer by openPeerQueue.collectAsState()
 
     var activePeerId by remember { mutableStateOf<String?>(null) }
-    var showSendFilesView by remember { mutableStateOf(false) }
-    var preselectedRecipientId by remember { mutableStateOf<String?>(null) }
-    var queuedFiles by remember { mutableStateOf<List<QueuedUploadSource>>(emptyList()) }
+    var sidebarOpenNarrow by remember { mutableStateOf(true) }
+    var sidebarCollapsedWide by remember { mutableStateOf(false) }
+    var stagedByPeer by remember { mutableStateOf<Map<String, List<QueuedUploadSource>>>(emptyMap()) }
+    var sharedFilesPendingRecipient by remember { mutableStateOf<List<QueuedUploadSource>?>(null) }
     var sharedTextPrompt by remember { mutableStateOf<String?>(null) }
     var lightboxImagePath by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showConnectIp by remember { mutableStateOf(false) }
     var showPresenceDialog by remember { mutableStateOf(false) }
-    var sendPickerTargetPeerId by remember { mutableStateOf<String?>(null) }
+    var pickTargetPeerId by remember { mutableStateOf<String?>(null) }
+
+    // LSD-style startup update prompt state
+    var startupUpdateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var startupUpdateDismissed by remember { mutableStateOf(false) }
+    var startupUpdateDownloading by remember { mutableStateOf(false) }
+    var startupUpdateProgress by remember { mutableStateOf(0f) }
+    var startupUpdateDownloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+    var startupUpdateError by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(Unit) {
+        val res = XentUpdater.checkForUpdates(BuildConfig.VERSION_NAME)
+        val info = res.getOrNull()
+        if (info != null && info.hasUpdate) {
+            startupUpdateInfo = info
+        }
+    }
+
+    LaunchedEffect(peers, messages, settings.blockedPeers) {
+        if (activePeerId == null) {
+            val firstId = peers.firstOrNull { !settings.blockedPeers.contains(it.deviceId) }?.deviceId
+                ?: messages.lastOrNull { !settings.blockedPeers.contains(it.threadPeerId) }?.threadPeerId
+            if (firstId != null) {
+                activePeerId = firstId
+            }
+        } else if (settings.blockedPeers.contains(activePeerId)) {
+            activePeerId = peers.firstOrNull { !settings.blockedPeers.contains(it.deviceId) }?.deviceId
+        }
+    }
+
     LaunchedEffect(pendingOpenPeer) {
         val pid = pendingOpenPeer ?: return@LaunchedEffect
-        showSendFilesView = false
         activePeerId = pid
+        sidebarOpenNarrow = false
         engine.markThreadRead(pid)
         onConsumeOpenPeer()
     }
@@ -183,10 +218,7 @@ fun XentAppScreen(
         if (share.uris.isNotEmpty()) {
             val resolved = share.uris.mapNotNull { engine.resolveUriMetadata(it) }
             if (resolved.isNotEmpty()) {
-                queuedFiles = (queuedFiles + resolved).distinctBy { it.uriString ?: it.id }
-                activePeerId = null
-                showSendFilesView = true
-                Toast.makeText(context, "${resolved.size} shared file(s) ready to send", Toast.LENGTH_SHORT).show()
+                sharedFilesPendingRecipient = resolved
             }
         } else if (!share.sharedText.isNullOrBlank()) {
             sharedTextPrompt = share.sharedText
@@ -194,298 +226,57 @@ fun XentAppScreen(
         onConsumeShare()
     }
 
-    val multiFilePicker = rememberLauncherForActivityResult(
+    val stageFilesPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) {
-            val resolved = uris.mapNotNull { engine.resolveUriMetadata(it) }
-            val directPeer = sendPickerTargetPeerId
-            sendPickerTargetPeerId = null
-            if (directPeer != null && resolved.isNotEmpty()) {
-                activePeerId = directPeer
-                showSendFilesView = false
-                engine.markThreadRead(directPeer)
-                scope.launch {
-                    var sentCount = 0
-                    for (src in resolved) {
-                        if (engine.sendFileRequest(directPeer, src).isSuccess) sentCount++
-                    }
-                    if (sentCount > 0) {
-                        Toast.makeText(context, "Sending $sentCount file(s)", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } else if (resolved.isNotEmpty()) {
-                queuedFiles = (queuedFiles + resolved).distinctBy { it.uriString ?: it.id }
-                showSendFilesView = true
-            }
-        } else {
-            sendPickerTargetPeerId = null
-        }
-    }
-
-    val chatAttachPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val targetPeerId = activePeerId
+        val targetPeerId = pickTargetPeerId ?: activePeerId
+        pickTargetPeerId = null
         if (uris.isNotEmpty() && targetPeerId != null) {
             val resolved = uris.mapNotNull { engine.resolveUriMetadata(it) }
             if (resolved.isNotEmpty()) {
-                scope.launch {
-                    var sentCount = 0
-                    for (src in resolved) {
-                        if (engine.sendFileRequest(targetPeerId, src).isSuccess) sentCount++
-                    }
-                    if (sentCount > 0) {
-                        Toast.makeText(context, "Sending $sentCount file(s)", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                val existing = stagedByPeer[targetPeerId].orEmpty()
+                val merged = (existing + resolved).distinctBy { it.uriString ?: it.id }
+                stagedByPeer = stagedByPeer + (targetPeerId to merged)
+                activePeerId = targetPeerId
+                sidebarOpenNarrow = false
             }
         }
     }
 
     XentTheme(settings.theme) {
-        Scaffold(
-            topBar = {
-                if (activePeerId == null && showSendFilesView) {
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = { showSendFilesView = false }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        },
-                        title = { Text("Send Files", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-                    )
-                } else if (activePeerId == null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_xent_logo),
-                                    contentDescription = "Xent",
-                                    modifier = Modifier.size(28.dp).clip(RoundedCornerShape(7.dp))
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "Xent",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                                ) {
-                                    Text(
-                                        text = "v${BuildConfig.VERSION_NAME}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                }
-            },
-            bottomBar = {
-                if (activePeerId == null && !showSendFilesView) {
-                    val isDarkTheme = settings.theme == "dark" ||
-                        (settings.theme != "light" && androidx.compose.foundation.isSystemInDarkTheme())
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showPresenceDialog = true }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    PeerAvatarBadge(
-                                        alias = settings.alias,
-                                        displayName = settings.alias,
-                                        status = settings.status,
-                                        online = settings.status != "offline",
-                                        sizeDp = 36,
-                                        ringColor = MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = settings.alias,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (settings.statusMessage.isNotBlank()) {
-                                                settings.statusMessage
-                                            } else {
-                                                "${formatPresenceLabel(settings.status)} · Port ${engine.boundPort}"
-                                            },
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = {
-                                    engine.store.updateSettings { s ->
-                                        s.copy(theme = if (isDarkTheme) "light" else "dark")
-                                    }
-                                }) {
-                                    Icon(
-                                        if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                        contentDescription = "Toggle theme",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = { showSettings = true }) {
-                                    Icon(
-                                        Icons.Default.Settings,
-                                        contentDescription = "Settings",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        ) { innerPadding ->
-            Box(
+        val isDarkTheme = settings.theme == "dark" ||
+            (settings.theme != "light" && isSystemInDarkTheme())
+
+        Scaffold { innerPadding ->
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
                     .padding(innerPadding)
             ) {
-                val chatPeerId = activePeerId
-                if (chatPeerId != null) {
-                    val peer = peers.firstOrNull { it.deviceId == chatPeerId }
-                    ChatThreadScreen(
-                        peerId = chatPeerId,
-                        peer = peer,
-                        settings = settings,
-                        messages = messages.filter { it.threadPeerId == chatPeerId },
-                        transfers = transfers.filter { it.senderId == chatPeerId || it.receiverId == chatPeerId },
-                        isTyping = (typingMap[chatPeerId] ?: 0L) > System.currentTimeMillis() - 3500L,
-                        onBack = { activePeerId = null },
-                        onSendMessage = { txt, quote -> engine.sendMessage(chatPeerId, txt, quote) },
-                        onTyping = { engine.sendTyping(chatPeerId) },
-                        onMarkRead = { engine.markThreadRead(chatPeerId) },
-                        onRetryMessage = { engine.retryMessage(it) },
-                        onEditMessage = { id, content -> engine.editMessage(chatPeerId, id, content) },
-                        onDeleteMessage = { id -> engine.deleteMessage(chatPeerId, id) },
-                        onReaction = { id, emoji -> engine.toggleReaction(chatPeerId, id, emoji) },
-                        onPickFilesForPeer = {
-                            if (peer?.online == true) {
-                                chatAttachPicker.launch(arrayOf("*/*"))
-                            } else {
-                                Toast.makeText(context, "Device is offline; connect first to send files.", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onPauseTransfer = { engine.pauseTransfer(it) },
-                        onResumeTransfer = { engine.resumeTransfer(it) },
-                        onCancelTransfer = { engine.cancelTransfer(it) },
-                        onAcceptTransfer = { engine.respondToOffer(it, true) },
-                        onDeclineTransfer = { engine.respondToOffer(it, false) },
-                        onOpenFile = { path ->
-                            if (XentMedia.isImageFile(path)) {
-                                lightboxImagePath = path
-                            } else {
-                                val err = onOpenReceivedFile(path)
-                                if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onShareFile = { path ->
-                            val err = onShareReceivedFile(path)
-                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        },
-                        onToggleFavorite = {
-                            engine.store.updateSettings { s ->
-                                val fav = if (s.favoritePeers.contains(chatPeerId)) s.favoritePeers - chatPeerId else s.favoritePeers + chatPeerId
-                                s.copy(favoritePeers = fav)
-                            }
-                        },
-                        onRenamePeer = { newNick -> engine.store.setPeerNickname(chatPeerId, newNick) },
-                        onClearChat = { engine.store.clearThread(chatPeerId) },
-                        onDeletePeer = {
-                            engine.store.deletePeer(chatPeerId)
-                            activePeerId = null
-                            if (preselectedRecipientId == chatPeerId) preselectedRecipientId = null
-                        },
-                        onOpenUrl = { url ->
-                            val err = onOpenUrl(url)
-                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                } else if (showSendFilesView) {
-                    SendFilesScreen(
-                        peers = peers,
-                        settings = settings,
-                        queuedFiles = queuedFiles,
-                        selectedPeerId = preselectedRecipientId,
-                        onSelectPeer = { preselectedRecipientId = it },
-                        onPickFiles = {
-                            sendPickerTargetPeerId = null
-                            multiFilePicker.launch(arrayOf("*/*"))
-                        },
-                        onRemoveFile = { id -> queuedFiles = queuedFiles.filterNot { it.id == id } },
-                        onSendAll = { targetPeerId ->
-                            val filesSnapshot = queuedFiles
-                            queuedFiles = emptyList()
-                            showSendFilesView = false
-                            activePeerId = targetPeerId
-                            engine.markThreadRead(targetPeerId)
-                            scope.launch {
-                                for (f in filesSnapshot) {
-                                    engine.sendFileRequest(targetPeerId, f)
-                                }
-                            }
-                        }
-                    )
-                } else {
-                    DevicesHomeScreen(
+                val isWide = maxWidth >= 520.dp
+
+                val renderSidebar: @Composable (Modifier, Boolean) -> Unit = { mod, showClose ->
+                    DevicesSidebarPanel(
+                        modifier = mod,
                         peers = peers,
                         messages = messages,
                         settings = settings,
-                        onOpenChat = { peerId ->
+                        activePeerId = activePeerId,
+                        boundPort = engine.boundPort,
+                        isDarkTheme = isDarkTheme,
+                        showCollapseButton = showClose,
+                        onCollapseSidebar = {
+                            if (isWide) sidebarCollapsedWide = true else sidebarOpenNarrow = false
+                        },
+                        onSelectPeer = { peerId ->
                             activePeerId = peerId
+                            sidebarOpenNarrow = false
                             engine.markThreadRead(peerId)
                         },
-                        onSendFilesToPeer = { peerId ->
-                            val peer = peers.firstOrNull { it.deviceId == peerId }
-                            if (peer?.online == true) {
-                                sendPickerTargetPeerId = peerId
-                                multiFilePicker.launch(arrayOf("*/*"))
-                            } else {
-                                Toast.makeText(context, "Device is offline; connect first to send files.", Toast.LENGTH_SHORT).show()
-                            }
+                        onStageFilesForPeer = { peerId ->
+                            pickTargetPeerId = peerId
+                            stageFilesPicker.launch(arrayOf("*/*"))
                         },
                         onRenamePeer = { peerId, newNick -> engine.store.setPeerNickname(peerId, newNick) },
                         onToggleFavorite = { peerId ->
@@ -510,15 +301,209 @@ fun XentAppScreen(
                         },
                         onDeletePeer = { peerId ->
                             engine.store.deletePeer(peerId)
-                            if (activePeerId == peerId) activePeerId = null
-                            if (preselectedRecipientId == peerId) preselectedRecipientId = null
+                            stagedByPeer = stagedByPeer - peerId
+                            if (activePeerId == peerId) {
+                                activePeerId = peers.firstOrNull {
+                                    it.deviceId != peerId && !settings.blockedPeers.contains(it.deviceId)
+                                }?.deviceId
+                            }
                         },
                         onRescan = {
                             engine.rescanNetwork()
                             Toast.makeText(context, "Scanning LAN...", Toast.LENGTH_SHORT).show()
                         },
-                        onConnectIp = { showConnectIp = true }
+                        onConnectIp = { showConnectIp = true },
+                        onOpenPresence = { showPresenceDialog = true },
+                        onToggleTheme = {
+                            engine.store.updateSettings { s ->
+                                s.copy(theme = if (isDarkTheme) "light" else "dark")
+                            }
+                        },
+                        onOpenSettings = { showSettings = true }
                     )
+                }
+
+                val renderMainPane: @Composable (Modifier) -> Unit = { mod ->
+                    Box(modifier = mod) {
+                        val chatPeerId = activePeerId
+                        if (chatPeerId != null) {
+                            val peer = peers.firstOrNull { it.deviceId == chatPeerId }
+                            val staged = stagedByPeer[chatPeerId].orEmpty()
+                            ChatThreadScreen(
+                                peerId = chatPeerId,
+                                peer = peer,
+                                settings = settings,
+                                messages = messages.filter { it.threadPeerId == chatPeerId },
+                                transfers = transfers.filter { it.senderId == chatPeerId || it.receiverId == chatPeerId },
+                                stagedFiles = staged,
+                                isTyping = (typingMap[chatPeerId] ?: 0L) > System.currentTimeMillis() - 3500L,
+                                showSidebarToggle = !isWide || sidebarCollapsedWide,
+                                onToggleSidebar = {
+                                    if (isWide) sidebarCollapsedWide = false else sidebarOpenNarrow = true
+                                },
+                                onSendMessage = { txt, quote -> engine.sendMessage(chatPeerId, txt, quote) },
+                                onSendStagedFiles = { files ->
+                                    if (peer?.online != true) {
+                                        Toast.makeText(context, "Device is offline; connect first to send files.", Toast.LENGTH_SHORT).show()
+                                        false
+                                    } else {
+                                        stagedByPeer = stagedByPeer - chatPeerId
+                                        scope.launch {
+                                            var sentCount = 0
+                                            for (src in files) {
+                                                if (engine.sendFileRequest(chatPeerId, src).isSuccess) sentCount++
+                                            }
+                                            if (sentCount > 0) {
+                                                Toast.makeText(context, "Sending $sentCount file(s)", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        true
+                                    }
+                                },
+                                onRemoveStagedFile = { fileId ->
+                                    val updated = stagedByPeer[chatPeerId].orEmpty().filterNot { it.id == fileId }
+                                    stagedByPeer = if (updated.isEmpty()) stagedByPeer - chatPeerId else stagedByPeer + (chatPeerId to updated)
+                                },
+                                onClearStagedFiles = { stagedByPeer = stagedByPeer - chatPeerId },
+                                onTyping = { engine.sendTyping(chatPeerId) },
+                                onMarkRead = { engine.markThreadRead(chatPeerId) },
+                                onRetryMessage = { engine.retryMessage(it) },
+                                onEditMessage = { id, content -> engine.editMessage(chatPeerId, id, content) },
+                                onDeleteMessage = { id -> engine.deleteMessage(chatPeerId, id) },
+                                onReaction = { id, emoji -> engine.toggleReaction(chatPeerId, id, emoji) },
+                                onPickFilesForPeer = {
+                                    pickTargetPeerId = chatPeerId
+                                    stageFilesPicker.launch(arrayOf("*/*"))
+                                },
+                                onPauseTransfer = { engine.pauseTransfer(it) },
+                                onResumeTransfer = { engine.resumeTransfer(it) },
+                                onCancelTransfer = { engine.cancelTransfer(it) },
+                                onAcceptTransfer = { engine.respondToOffer(it, true) },
+                                onDeclineTransfer = { engine.respondToOffer(it, false) },
+                                onOpenFile = { path ->
+                                    if (XentMedia.isImageFile(path)) {
+                                        lightboxImagePath = path
+                                    } else {
+                                        val err = onOpenReceivedFile(path)
+                                        if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onShareFile = { path ->
+                                    val err = onShareReceivedFile(path)
+                                    if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                },
+                                onToggleFavorite = {
+                                    engine.store.updateSettings { s ->
+                                        val fav = if (s.favoritePeers.contains(chatPeerId)) s.favoritePeers - chatPeerId else s.favoritePeers + chatPeerId
+                                        s.copy(favoritePeers = fav)
+                                    }
+                                },
+                                onRenamePeer = { newNick -> engine.store.setPeerNickname(chatPeerId, newNick) },
+                                onClearChat = { engine.store.clearThread(chatPeerId) },
+                                onDeletePeer = {
+                                    engine.store.deletePeer(chatPeerId)
+                                    stagedByPeer = stagedByPeer - chatPeerId
+                                    activePeerId = peers.firstOrNull {
+                                        it.deviceId != chatPeerId && !settings.blockedPeers.contains(it.deviceId)
+                                    }?.deviceId
+                                },
+                                onOpenUrl = { url ->
+                                    val err = onOpenUrl(url)
+                                    if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (!isWide || sidebarCollapsedWide) {
+                                    TopAppBar(
+                                        navigationIcon = {
+                                            IconButton(onClick = {
+                                                if (isWide) sidebarCollapsedWide = false else sidebarOpenNarrow = true
+                                            }) {
+                                                Icon(Icons.Default.Menu, contentDescription = "Open Devices")
+                                            }
+                                        },
+                                        title = { Text("Xent", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+                                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    )
+                                }
+                                Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Default.Devices,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(44.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                        Text("Select a device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "Waiting for nearby devices on Wi-Fi/LAN or tap + to connect by IP.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = {
+                                                engine.rescanNetwork()
+                                                Toast.makeText(context, "Scanning LAN...", Toast.LENGTH_SHORT).show()
+                                            }) { Text("Rescan") }
+                                            Button(onClick = { showConnectIp = true }) { Text("Connect IP") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isWide) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (!sidebarCollapsedWide) {
+                            renderSidebar(Modifier.width(240.dp).fillMaxHeight(), true)
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.outline)
+                            )
+                        }
+                        renderMainPane(Modifier.weight(1f).fillMaxHeight())
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        renderMainPane(Modifier.fillMaxSize())
+
+                        AnimatedVisibility(
+                            visible = sidebarOpenNarrow,
+                            enter = fadeIn(),
+                            exit = fadeOut()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.35f))
+                                    .clickable { sidebarOpenNarrow = false }
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = sidebarOpenNarrow,
+                            enter = slideInHorizontally(initialOffsetX = { -it }),
+                            exit = slideOutHorizontally(targetOffsetX = { -it })
+                        ) {
+                            Row(modifier = Modifier.fillMaxHeight()) {
+                                renderSidebar(Modifier.width(268.dp).fillMaxHeight(), true)
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outline)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -542,8 +527,8 @@ fun XentAppScreen(
                 confirmButton = {
                     Button(onClick = {
                         engine.respondToOffer(offer.transferId, accept = true)
-                        showSendFilesView = false
                         activePeerId = offer.senderId
+                        sidebarOpenNarrow = false
                         engine.markThreadRead(offer.senderId)
                     }) {
                         Text("Accept")
@@ -553,6 +538,147 @@ fun XentAppScreen(
                     TextButton(onClick = { engine.respondToOffer(offer.transferId, accept = false) }) {
                         Text("Decline")
                     }
+                }
+            )
+        }
+
+        val updInfo = startupUpdateInfo
+        if (updInfo != null && updInfo.hasUpdate && !startupUpdateDismissed) {
+            AlertDialog(
+                onDismissRequest = { if (!startupUpdateDownloading) startupUpdateDismissed = true },
+                title = {
+                    Column {
+                        Text("Update Available", fontWeight = FontWeight.Bold)
+                        Text(
+                            "v${updInfo.currentVersion} → v${updInfo.latestVersion}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "New version v${updInfo.latestVersion} is available on GitHub. Do you want to download and install the update now?",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (updInfo.releaseNotes.isNotBlank()) {
+                            Text(
+                                updInfo.releaseNotes.take(280),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (startupUpdateDownloading) {
+                            LinearProgressIndicator(
+                                progress = { startupUpdateProgress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "Downloading ${updInfo.apkName ?: "Xent-Android.apk"}... ${(startupUpdateProgress * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!startupUpdateError.isNullOrBlank()) {
+                            Text(
+                                startupUpdateError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = XentColors.BusyRed
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    val readyApk = startupUpdateDownloadedApk
+                    if (readyApk != null) {
+                        Button(onClick = {
+                            val err = XentUpdater.launchApkInstaller(context, readyApk)
+                            if (err != null) {
+                                startupUpdateError = err
+                            } else {
+                                startupUpdateDismissed = true
+                            }
+                        }) { Text("Install Now") }
+                    } else if (!updInfo.downloadUrl.isNullOrBlank()) {
+                        Button(
+                            enabled = !startupUpdateDownloading,
+                            onClick = {
+                                startupUpdateError = null
+                                startupUpdateDownloading = true
+                                startupUpdateProgress = 0f
+                                scope.launch {
+                                    val dlRes = XentUpdater.downloadApk(context, updInfo.downloadUrl) { p ->
+                                        startupUpdateProgress = p
+                                    }
+                                    startupUpdateDownloading = false
+                                    if (dlRes.isSuccess) {
+                                        val apkFile = dlRes.getOrThrow()
+                                        startupUpdateDownloadedApk = apkFile
+                                        val err = XentUpdater.launchApkInstaller(context, apkFile)
+                                        if (err != null) {
+                                            startupUpdateError = err
+                                        } else {
+                                            startupUpdateDismissed = true
+                                        }
+                                    } else {
+                                        startupUpdateError = "Download failed: ${dlRes.exceptionOrNull()?.message}"
+                                    }
+                                }
+                            }
+                        ) { Text(if (startupUpdateDownloading) "Downloading..." else "Update Now") }
+                    } else {
+                        Button(onClick = {
+                            onOpenUrl(updInfo.releaseUrl)
+                            startupUpdateDismissed = true
+                        }) { Text("Open Release") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !startupUpdateDownloading,
+                        onClick = { startupUpdateDismissed = true }
+                    ) { Text("Later") }
+                }
+            )
+        }
+
+        val pendingSharedFiles = sharedFilesPendingRecipient
+        if (pendingSharedFiles != null) {
+            val onlineList = peers.filter { it.online && !settings.blockedPeers.contains(it.deviceId) }
+            AlertDialog(
+                onDismissRequest = { sharedFilesPendingRecipient = null },
+                title = { Text("Attach ${pendingSharedFiles.size} File${if (pendingSharedFiles.size == 1) "" else "s"} to Chat") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            pendingSharedFiles.joinToString(", ") { it.name },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (onlineList.isEmpty()) {
+                            Text("No online devices available right now.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            onlineList.forEach { p ->
+                                OutlinedButton(
+                                    onClick = {
+                                        val existing = stagedByPeer[p.deviceId].orEmpty()
+                                        val merged = (existing + pendingSharedFiles).distinctBy { it.uriString ?: it.id }
+                                        stagedByPeer = stagedByPeer + (p.deviceId to merged)
+                                        activePeerId = p.deviceId
+                                        sidebarOpenNarrow = false
+                                        sharedFilesPendingRecipient = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Attach for ${displayPeerName(p.deviceId, p.alias, settings)}") }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { sharedFilesPendingRecipient = null }) { Text("Cancel") }
                 }
             )
         }
@@ -800,18 +926,27 @@ private fun PeerAvatarBadge(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DevicesHomeScreen(
+private fun DevicesSidebarPanel(
+    modifier: Modifier = Modifier,
     peers: List<PeerInfo>,
     messages: List<ChatMessage>,
     settings: XentSettings,
-    onOpenChat: (String) -> Unit,
-    onSendFilesToPeer: (String) -> Unit,
+    activePeerId: String?,
+    boundPort: Int,
+    isDarkTheme: Boolean,
+    showCollapseButton: Boolean,
+    onCollapseSidebar: () -> Unit,
+    onSelectPeer: (String) -> Unit,
+    onStageFilesForPeer: (String) -> Unit,
     onRenamePeer: (String, String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleBlocked: (String) -> Unit,
     onDeletePeer: (String) -> Unit,
     onRescan: () -> Unit,
-    onConnectIp: () -> Unit
+    onConnectIp: () -> Unit,
+    onOpenPresence: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var menuPeerId by remember { mutableStateOf<String?>(null) }
@@ -859,198 +994,309 @@ private fun DevicesHomeScreen(
         peers.count { it.online && !settings.blockedPeers.contains(it.deviceId) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (onlineCount > 0) "DEVICES · $onlineCount ONLINE" else "DEVICES",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onRescan, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.Refresh, contentDescription = "Rescan devices", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onConnectIp, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.Add, contentDescription = "Connect by IP", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            placeholder = { Text("Search devices...", fontSize = 13.5.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
-            trailingIcon = {
-                if (search.isNotEmpty()) {
-                    IconButton(onClick = { search = "" }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Brand Header (matches Desktop .sidebar-header)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_xent_logo),
+                    contentDescription = "Xent",
+                    modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp))
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Xent",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                ) {
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (showCollapseButton) {
+                    IconButton(onClick = onCollapseSidebar, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Collapse sidebar",
+                            modifier = Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-        )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        if (entries.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // Toolbar: DEVICES · N ONLINE + Rescan + Connect IP
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (onlineCount > 0) "DEVICES · $onlineCount ONLINE" else "DEVICES",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onRescan, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rescan devices", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onConnectIp, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = "Connect by IP", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search devices...", fontSize = 12.5.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)) },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        IconButton(onClick = { search = "" }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(14.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+
+            // Device List
+            if (entries.isEmpty()) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "No devices yet. Tap + to connect by IP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    items(entries, key = { it.first }) { (peerId, info, state) ->
+                        val (peer, name, unread) = info
+                        val (online, isFav, lastSeenMs) = state
+                        val rawAlias = peer?.alias ?: name
+                        val selected = peerId == activePeerId
+                        val statusSub = if (online) {
+                            peer?.statusMessage?.takeIf { it.isNotBlank() } ?: formatPresenceLabel(peer?.status ?: "available")
+                        } else {
+                            "Offline · ${formatTimeAgoMs(lastSeenMs)}"
+                        }
+
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                        else Color.Transparent
+                                    )
+                                    .combinedClickable(
+                                        onClick = { onSelectPeer(peerId) },
+                                        onLongClick = { menuPeerId = peerId }
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PeerAvatarBadge(
+                                    alias = rawAlias,
+                                    displayName = name,
+                                    status = peer?.status ?: "offline",
+                                    online = online,
+                                    sizeDp = 34,
+                                    ringColor = MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                Spacer(Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = name,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = statusSub,
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (unread > 0) {
+                                    Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                                        Text("$unread")
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                IconButton(
+                                    onClick = { onToggleFavorite(peerId) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                        contentDescription = if (isFav) "Remove Favorite" else "Mark Favorite",
+                                        tint = if (isFav) XentColors.AwayAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = menuPeerId == peerId,
+                                onDismissRequest = { menuPeerId = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Open Chat") },
+                                    leadingIcon = { Icon(Icons.Default.ChatBubbleOutline, null) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        onSelectPeer(peerId)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Send Files") },
+                                    leadingIcon = { Icon(Icons.Default.UploadFile, null) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        onStageFilesForPeer(peerId)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Set Nickname") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        renameDraft = settings.peerNicknames[peerId] ?: rawAlias
+                                        renameTarget = peerId to rawAlias
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (isFav) "Remove Favorite" else "Mark Favorite") },
+                                    leadingIcon = { Icon(if (isFav) Icons.Default.Star else Icons.Default.StarBorder, null) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        onToggleFavorite(peerId)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Block") },
+                                    leadingIcon = { Icon(Icons.Default.Block, null) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        onToggleBlocked(peerId)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete Device", color = XentColors.BusyRed) },
+                                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = XentColors.BusyRed) },
+                                    onClick = {
+                                        menuPeerId = null
+                                        pendingDeletePeer = peerId to name
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Profile Footer (matches Desktop .sidebar-footer)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenPresence)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PeerAvatarBadge(
+                        alias = settings.alias,
+                        displayName = settings.alias,
+                        status = settings.status,
+                        online = settings.status != "offline",
+                        sizeDp = 32,
+                        ringColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = settings.alias,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (settings.statusMessage.isNotBlank()) {
+                                settings.statusMessage
+                            } else {
+                                "${formatPresenceLabel(settings.status)} · $boundPort"
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(onClick = onToggleTheme, modifier = Modifier.size(30.dp)) {
                     Icon(
-                        Icons.Default.Devices,
-                        contentDescription = null,
-                        modifier = Modifier.size(44.dp),
+                        if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "Toggle theme",
+                        modifier = Modifier.size(17.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Text("No devices found", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Ensure both devices are on the same Wi-Fi/LAN or tap + to connect by IP.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onRescan) { Text("Rescan") }
-                        Button(onClick = onConnectIp) { Text("Connect IP") }
-                    }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                items(entries, key = { it.first }) { (peerId, info, state) ->
-                    val (peer, name, unread) = info
-                    val (online, isFav, lastSeenMs) = state
-                    val rawAlias = peer?.alias ?: name
-                    val statusSub = if (online) {
-                        peer?.statusMessage?.takeIf { it.isNotBlank() } ?: formatPresenceLabel(peer?.status ?: "available")
-                    } else {
-                        "Offline · ${formatTimeAgoMs(lastSeenMs)}"
-                    }
-
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .combinedClickable(
-                                    onClick = { onOpenChat(peerId) },
-                                    onLongClick = { menuPeerId = peerId }
-                                )
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PeerAvatarBadge(
-                                alias = rawAlias,
-                                displayName = name,
-                                status = peer?.status ?: "offline",
-                                online = online,
-                                sizeDp = 38
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = name,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = statusSub,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (unread > 0) {
-                                Badge(containerColor = MaterialTheme.colorScheme.primary) {
-                                    Text("$unread")
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            IconButton(
-                                onClick = { onToggleFavorite(peerId) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
-                                    contentDescription = if (isFav) "Remove Favorite" else "Mark Favorite",
-                                    tint = if (isFav) XentColors.AwayAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = menuPeerId == peerId,
-                            onDismissRequest = { menuPeerId = null }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Open Chat") },
-                                leadingIcon = { Icon(Icons.Default.ChatBubbleOutline, null) },
-                                onClick = {
-                                    menuPeerId = null
-                                    onOpenChat(peerId)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Send Files") },
-                                leadingIcon = { Icon(Icons.Default.UploadFile, null) },
-                                onClick = {
-                                    menuPeerId = null
-                                    onSendFilesToPeer(peerId)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Set Nickname") },
-                                leadingIcon = { Icon(Icons.Default.Edit, null) },
-                                onClick = {
-                                    menuPeerId = null
-                                    renameDraft = settings.peerNicknames[peerId] ?: rawAlias
-                                    renameTarget = peerId to rawAlias
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(if (isFav) "Remove Favorite" else "Mark Favorite") },
-                                leadingIcon = { Icon(if (isFav) Icons.Default.Star else Icons.Default.StarBorder, null) },
-                                onClick = {
-                                    menuPeerId = null
-                                    onToggleFavorite(peerId)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Block") },
-                                leadingIcon = { Icon(Icons.Default.Block, null) },
-                                onClick = {
-                                    menuPeerId = null
-                                    onToggleBlocked(peerId)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete Device", color = XentColors.BusyRed) },
-                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = XentColors.BusyRed) },
-                                onClick = {
-                                    menuPeerId = null
-                                    pendingDeletePeer = peerId to name
-                                }
-                            )
-                        }
-                    }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        modifier = Modifier.size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -1108,9 +1354,14 @@ private fun ChatThreadScreen(
     settings: XentSettings,
     messages: List<ChatMessage>,
     transfers: List<TransferItem>,
+    stagedFiles: List<QueuedUploadSource>,
     isTyping: Boolean,
-    onBack: () -> Unit,
+    showSidebarToggle: Boolean,
+    onToggleSidebar: () -> Unit,
     onSendMessage: (String, String?) -> Unit,
+    onSendStagedFiles: (List<QueuedUploadSource>) -> Boolean,
+    onRemoveStagedFile: (String) -> Unit,
+    onClearStagedFiles: () -> Unit,
     onTyping: () -> Unit,
     onMarkRead: () -> Unit,
     onRetryMessage: (ChatMessage) -> Unit,
@@ -1171,22 +1422,48 @@ private fun ChatThreadScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                if (showSidebarToggle) {
+                    IconButton(onClick = onToggleSidebar) {
+                        Icon(Icons.Default.Menu, contentDescription = "Devices")
+                    }
                 }
             },
             title = {
-                Column {
-                    Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Text(
-                        text = when {
-                            isTyping -> "typing..."
-                            peer?.online == true -> "Online • ${peer.ip}:${peer.port}"
-                            else -> "Offline • queued messages deliver when back"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isTyping || peer?.online == true) XentColors.OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PeerAvatarBadge(
+                        alias = fallbackName,
+                        displayName = displayName,
+                        status = peer?.status ?: "offline",
+                        online = peer?.online == true,
+                        sizeDp = 32
                     )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                displayName,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isFav) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Default.Star, null, tint = XentColors.AwayAmber, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Text(
+                            text = when {
+                                isTyping -> "typing..."
+                                peer?.online == true -> "${formatPresenceLabel(peer.status)} • ${peer.ip}:${peer.port}"
+                                else -> "Offline • Messages queue until online"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isTyping || peer?.online == true) XentColors.OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             },
             actions = {
@@ -1590,6 +1867,104 @@ private fun ChatThreadScreen(
             }
         }
 
+        if (stagedFiles.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${stagedFiles.size} file${if (stagedFiles.size == 1) "" else "s"} ready to send",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable(onClick = onClearStagedFiles)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        stagedFiles.forEach { f ->
+                            val previewBmp = remember(f.uriString, f.localFile) {
+                                if (!XentMedia.isImageFile(f.name)) null
+                                else f.uriString?.let { XentMedia.loadUriThumbnail(context, it, 160) }
+                                    ?: f.localFile?.absolutePath?.let { XentMedia.loadBitmapThumbnail(it, 160) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(max = 220.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                    .padding(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (previewBmp != null) {
+                                    Image(
+                                        bitmap = previewBmp.asImageBitmap(),
+                                        contentDescription = f.name,
+                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.AttachFile,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        f.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        XentFormat.formatBytes(f.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveStagedFile(f.id) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         Row(
             modifier = Modifier
@@ -1607,26 +1982,31 @@ private fun ChatThreadScreen(
                     draft = it
                     onTyping()
                 },
-                placeholder = { Text("Message $displayName") },
+                placeholder = { Text(if (peer?.online == true) "Message $displayName" else "Queue message for $displayName") },
                 modifier = Modifier.weight(1f),
                 maxLines = 4,
                 shape = RoundedCornerShape(22.dp)
             )
             Spacer(Modifier.width(6.dp))
+            val canSend = draft.isNotBlank() || stagedFiles.isNotEmpty()
             IconButton(
                 onClick = {
-                    if (draft.isNotBlank()) {
+                    var sentFilesOk = true
+                    if (stagedFiles.isNotEmpty()) {
+                        sentFilesOk = onSendStagedFiles(stagedFiles)
+                    }
+                    if (draft.isNotBlank() && sentFilesOk) {
                         onSendMessage(draft, quoteText)
                         draft = ""
                         quoteText = null
                     }
                 },
-                enabled = draft.isNotBlank()
+                enabled = canSend
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Send",
-                    tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1735,104 +2115,6 @@ private fun DeleteDeviceConfirmDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-@Composable
-private fun SendFilesScreen(
-    peers: List<PeerInfo>,
-    settings: XentSettings,
-    queuedFiles: List<QueuedUploadSource>,
-    selectedPeerId: String?,
-    onSelectPeer: (String) -> Unit,
-    onPickFiles: () -> Unit,
-    onRemoveFile: (String) -> Unit,
-    onSendAll: (String) -> Unit
-) {
-    val onlinePeers = peers.filter { it.online && !settings.blockedPeers.contains(it.deviceId) }
-    val effectiveRecipient = selectedPeerId?.takeIf { id -> onlinePeers.any { it.deviceId == id } }
-        ?: onlinePeers.firstOrNull()?.deviceId
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        OutlinedButton(
-            onClick = onPickFiles,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.AttachFile, null)
-            Spacer(Modifier.width(8.dp))
-            Text("Select Files to Send")
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text("Recipient Device", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(6.dp))
-        if (onlinePeers.isEmpty()) {
-            Text(
-                "No online peers available right now. Open Nearby to discover or add by IP.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        } else {
-            LazyColumn(modifier = Modifier.height(120.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(onlinePeers, key = { it.deviceId }) { peer ->
-                    val selected = peer.deviceId == effectiveRecipient
-                    val name = displayPeerName(peer.deviceId, peer.alias, settings)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable { onSelectPeer(peer.deviceId) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text(peer.ip, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text("Selected Files (${queuedFiles.size})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(6.dp))
-
-        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(queuedFiles, key = { it.id }) { file ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(file.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(XentFormat.formatBytes(file.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { onRemoveFile(file.id) }) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove")
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = { effectiveRecipient?.let(onSendAll) },
-            enabled = effectiveRecipient != null && queuedFiles.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text("Send ${queuedFiles.size} File${if (queuedFiles.size == 1) "" else "s"}")
-        }
-    }
 }
 
 @Composable

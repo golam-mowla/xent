@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,9 +46,27 @@ class XentEngine(
         const val DISCOVERY_PORT = 53317
         const val CHUNK_SIZE = 512 * 1024 // 512 KB, matches Rust UPLOAD_CHUNK_SIZE
         const val MAX_PARALLEL_UPLOADS = 2
+
+        private fun resolveStableAndroidDeviceId(ctx: Context?): String? {
+            ctx ?: return null
+            val prefs = ctx.getSharedPreferences("xent_identity", Context.MODE_PRIVATE)
+            val androidId = runCatching {
+                Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull()?.trim().orEmpty()
+            if (androidId.isNotBlank() && androidId != "9774d56d682e549c") {
+                val deterministic = UUID.nameUUIDFromBytes("xent-android-v1:$androidId".toByteArray()).toString()
+                prefs.edit().putString("stable_device_id", deterministic).apply()
+                return deterministic
+            }
+            val saved = prefs.getString("stable_device_id", null)?.takeIf { it.isNotBlank() }
+            if (saved != null) return saved
+            val generated = UUID.randomUUID().toString()
+            prefs.edit().putString("stable_device_id", generated).apply()
+            return generated
+        }
     }
 
-    val store = XentStore(dataDir, defaultAlias)
+    val store = XentStore(dataDir, defaultAlias, resolveStableAndroidDeviceId(context))
     val tls: XentTlsBundle = XentCrypto.loadOrCreateBundle(dataDir)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -437,6 +456,7 @@ class XentEngine(
             runCatching { broadcastPresence("announce") }
             val manual = store.getSettings().manualPeers
             manual.forEach { addr -> launch { addPeerByIp(addr) } }
+            probeKnownPeers()
             probeActiveSubnets()
         }
     }
@@ -444,6 +464,7 @@ class XentEngine(
     private fun acquireMulticastLock() {
         val wm = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
         runCatching {
+            if (multicastLock?.isHeld == true) return
             multicastLock = wm.createMulticastLock("xent-discovery").apply {
                 setReferenceCounted(false)
                 acquire()
@@ -460,80 +481,154 @@ class XentEngine(
 
     private fun startUdpListener() {
         scope.launch {
-            val sock = runCatching {
-                MulticastSocket(null).apply {
-                    reuseAddress = true
-                    broadcast = true
-                    bind(InetSocketAddress(DISCOVERY_PORT))
-                    runCatching { joinGroup(InetAddress.getByName(MULTICAST_ADDR)) }
-                }
-            }.getOrNull() ?: return@launch
-            udpSocket = sock
             val buf = ByteArray(4096)
             while (started.get()) {
-                val pkt = DatagramPacket(buf, buf.size)
-                val received = runCatching {
-                    sock.receive(pkt)
-                    true
-                }.getOrDefault(false)
-                if (!received) break
-
-                val senderIp = pkt.address?.hostAddress?.removePrefix("::ffff:") ?: continue
-                val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                runCatching {
-                    val json = JSONObject(text)
-                    val deviceId = json.optString("device_id")
-                    val me = store.getSettings()
-                    if (deviceId.isBlank() || deviceId == me.deviceId || store.isBlocked(deviceId)) return@runCatching
-                    val msgType = json.optString("msg_type", "announce")
-                    if (msgType == "bye") {
-                        store.markPeerOffline(deviceId)
-                        return@runCatching
+                acquireMulticastLock()
+                val sock = runCatching {
+                    MulticastSocket(null).apply {
+                        reuseAddress = true
+                        broadcast = true
+                        bind(InetSocketAddress(DISCOVERY_PORT))
+                        runCatching { joinGroup(InetAddress.getByName(MULTICAST_ADDR)) }
+                        runCatching {
+                            val group = InetSocketAddress(InetAddress.getByName(MULTICAST_ADDR), DISCOVERY_PORT)
+                            val ifaces = NetworkInterface.getNetworkInterfaces()
+                            while (ifaces.hasMoreElements()) {
+                                val iface = ifaces.nextElement()
+                                if (iface.isUp && !iface.isLoopback && iface.supportsMulticast()) {
+                                    runCatching { joinGroup(group, iface) }
+                                }
+                            }
+                        }
                     }
-                    val peerPort = json.optInt("port", 53317)
-                    val peer = PeerInfo(
-                        deviceId = deviceId,
-                        alias = json.optString("alias", "Device"),
-                        deviceType = json.optString("device_type", "desktop"),
-                        os = json.optString("os", "").ifBlank { null },
-                        ip = senderIp,
-                        port = peerPort,
-                        fingerprint = json.optString("fingerprint", ""),
-                        status = json.optString("status", "available"),
-                        statusMessage = json.optString("status_message", ""),
-                        lastSeenMs = System.currentTimeMillis(),
-                        online = true
-                    )
-                    store.upsertPeer(peer)
-                    if (msgType == "announce") {
-                        launch {
-                            runCatching {
-                                val (c, _) = XentCrypto.postJson(
-                                    senderIp, peerPort, "/api/discovery/hello",
-                                    buildDeviceInfoJson().toString(), tls.clientContext, 2000, 3000
-                                )
-                                if (c in 200..299) {
-                                    store.upsertPeer(peer.copy(lastSeenMs = System.currentTimeMillis()))
+                }.getOrNull()
+
+                if (sock == null) {
+                    delay(2000)
+                    continue
+                }
+
+                udpSocket = sock
+                while (started.get()) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    val received = runCatching {
+                        sock.receive(pkt)
+                        true
+                    }.getOrDefault(false)
+                    if (!received) break
+
+                    val senderIp = pkt.address?.hostAddress?.removePrefix("::ffff:") ?: continue
+                    val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                    runCatching {
+                        val json = JSONObject(text)
+                        val deviceId = json.optString("device_id")
+                        val me = store.getSettings()
+                        if (deviceId.isBlank() || deviceId == me.deviceId || store.isBlocked(deviceId)) return@runCatching
+                        val msgType = json.optString("msg_type", "announce")
+                        if (msgType == "bye") {
+                            store.markPeerOffline(deviceId)
+                            return@runCatching
+                        }
+                        val peerPort = json.optInt("port", 53317)
+                        val peer = PeerInfo(
+                            deviceId = deviceId,
+                            alias = json.optString("alias", "Device"),
+                            deviceType = json.optString("device_type", "desktop"),
+                            os = json.optString("os", "").ifBlank { null },
+                            ip = senderIp,
+                            port = peerPort,
+                            fingerprint = json.optString("fingerprint", ""),
+                            status = json.optString("status", "available"),
+                            statusMessage = json.optString("status_message", ""),
+                            lastSeenMs = System.currentTimeMillis(),
+                            online = true
+                        )
+                        store.upsertPeer(peer)
+                        if (msgType == "announce") {
+                            launch {
+                                runCatching {
+                                    val (c, _) = XentCrypto.postJson(
+                                        senderIp, peerPort, "/api/discovery/hello",
+                                        buildDeviceInfoJson().toString(), tls.clientContext, 2000, 3000
+                                    )
+                                    if (c in 200..299) {
+                                        store.upsertPeer(peer.copy(lastSeenMs = System.currentTimeMillis()))
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                runCatching { sock.close() }
+                if (udpSocket === sock) udpSocket = null
+                if (started.get()) delay(1500)
             }
         }
     }
 
     private fun startDiscoveryLoop() {
         scope.launch {
+            delay(800)
+            if (started.get() && store.getSettings().discoveryEnabled && store.getSettings().status != "offline") {
+                probeKnownPeers()
+                probeActiveSubnets()
+            }
+            var lastLocalIps = localIpv4List()
+            var tick = 0
             while (started.get()) {
-                if (store.getSettings().discoveryEnabled && store.getSettings().status != "offline") {
+                tick++
+                val s = store.getSettings()
+                if (s.discoveryEnabled && s.status != "offline") {
+                    val curIps = localIpv4List()
+                    val networkChanged = curIps != lastLocalIps
+                    if (networkChanged) {
+                        lastLocalIps = curIps
+                        runCatching { udpSocket?.close() } // trigger clean rebind & multicast rejoin
+                    }
                     runCatching { broadcastPresence("announce") }
-                    store.getSettings().manualPeers.forEach { addr ->
+                    s.manualPeers.forEach { addr ->
                         launch { addPeerByIp(addr) }
+                    }
+                    if (networkChanged || tick % 3 == 0) {
+                        probeKnownPeers()
+                    }
+                    if (networkChanged || tick % 10 == 0) {
+                        probeActiveSubnets()
                     }
                 }
                 store.pruneStalePeers(20_000L)
                 delay(4000)
+            }
+        }
+    }
+
+    private fun localIpv4List(): List<String> {
+        val ips = mutableListOf<String>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                iface.interfaceAddresses.forEach { ia ->
+                    val addr = ia.address
+                    if (addr is Inet4Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress) {
+                        val host = addr.hostAddress.orEmpty()
+                        if (host.isNotBlank() && !ips.contains(host)) ips.add(host)
+                    }
+                }
+            }
+        }
+        return ips.sortedByDescending { it.startsWith("192.168.") || it.startsWith("10.") }
+    }
+
+    private fun probeKnownPeers() {
+        val knownOffline = store.getPeers().filter { !it.online && it.ip.isNotBlank() }
+        knownOffline.forEach { kp ->
+            scope.launch {
+                val port = if (kp.port > 0) kp.port else 53317
+                if (XentCrypto.tcpReachable(kp.ip, port, 350)) {
+                    addPeerByIp("${kp.ip}:$port")
+                }
             }
         }
     }
@@ -578,36 +673,27 @@ class XentEngine(
     }
 
     private fun probeActiveSubnets() {
-        val ips = mutableListOf<String>()
-        runCatching {
-            val ifaces = NetworkInterface.getNetworkInterfaces()
-            while (ifaces.hasMoreElements()) {
-                val iface = ifaces.nextElement()
-                if (!iface.isUp || iface.isLoopback) continue
-                iface.interfaceAddresses.forEach { ia ->
-                    val addr = ia.address
-                    if (addr is Inet4Address) ips.add(addr.hostAddress ?: "")
-                }
-            }
-        }
+        val ips = localIpv4List()
         val selfIps = ips.toSet()
-        ips.firstOrNull { it.isNotBlank() }?.let { myIp ->
+        val onlineIps = store.getPeers().filter { it.online }.map { it.ip }.toSet()
+        val seenPrefixes = mutableSetOf<String>()
+        val sem = Semaphore(24)
+        ips.forEach { myIp ->
             val parts = myIp.split('.')
-            if (parts.size == 4) {
-                val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
-                val sem = Semaphore(24)
-                for (host in 1..254) {
-                    val candidate = "$prefix.$host"
-                    if (selfIps.contains(candidate)) continue
-                    scope.launch {
-                        sem.acquire()
-                        try {
-                            if (XentCrypto.tcpReachable(candidate, 53317, 250)) {
-                                addPeerByIp("$candidate:53317")
-                            }
-                        } finally {
-                            sem.release()
+            if (parts.size != 4) return@forEach
+            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+            if (!seenPrefixes.add(prefix)) return@forEach
+            for (host in 1..254) {
+                val candidate = "$prefix.$host"
+                if (selfIps.contains(candidate) || onlineIps.contains(candidate)) continue
+                scope.launch {
+                    sem.acquire()
+                    try {
+                        if (XentCrypto.tcpReachable(candidate, 53317, 250)) {
+                            addPeerByIp("$candidate:53317")
                         }
+                    } finally {
+                        sem.release()
                     }
                 }
             }

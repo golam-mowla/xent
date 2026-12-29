@@ -311,9 +311,49 @@ impl SettingsState {
         Ok(lock.clone())
     }
 
+    /// Migrate favorite, trusted, and nickname settings from an old stale peer ID to its consolidated live ID.
+    pub fn migrate_device_metadata(&self, old_id: &str, new_id: &str) -> Result<bool, String> {
+        if old_id == new_id {
+            return Ok(false);
+        }
+        let mut lock = self.settings.lock().unwrap();
+        let mut changed = false;
+
+        if lock.favorite_devices.iter().any(|id| id == old_id) {
+            lock.favorite_devices.retain(|id| id != old_id);
+            if !lock.favorite_devices.iter().any(|id| id == new_id) {
+                lock.favorite_devices.push(new_id.to_string());
+            }
+            changed = true;
+        }
+        if lock.trusted_devices.iter().any(|id| id == old_id) {
+            lock.trusted_devices.retain(|id| id != old_id);
+            if !lock.trusted_devices.iter().any(|id| id == new_id) {
+                lock.trusted_devices.push(new_id.to_string());
+            }
+            changed = true;
+        }
+        if let Some(nick) = lock.device_nicknames.remove(old_id) {
+            lock.device_nicknames
+                .entry(new_id.to_string())
+                .or_insert(nick);
+            changed = true;
+        }
+
+        if changed {
+            Self::save_to_disk(&self.config_path, &lock)?;
+        }
+        Ok(changed)
+    }
+
     fn save_to_disk(path: &PathBuf, settings: &AppSettings) -> Result<(), String> {
         let json = serde_json::to_string_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
+        let tmp_path = path.with_extension("json.tmp");
+        if fs::write(&tmp_path, &json).is_ok() && fs::rename(&tmp_path, path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp_path);
         fs::write(path, json)
             .map_err(|e| format!("Failed to write settings file: {}", e))?;
         Ok(())
@@ -430,5 +470,17 @@ mod tests {
         assert!(!s.favorite_devices.contains(&"a".to_string()));
         assert!(!s.device_nicknames.contains_key("a"));
         assert_eq!(s.manual_peers, vec!["192.168.0.99:53317".to_string()]);
+    }
+
+    #[test]
+    fn migrate_device_metadata_preserves_favorite_and_nickname() {
+        let st = temp_state("migrate");
+        st.toggle_favorite("old-id".into()).unwrap();
+        st.set_device_nickname("old-id".into(), "GM-xiaomi".into()).unwrap();
+        assert!(st.migrate_device_metadata("old-id", "new-id").unwrap());
+        assert!(!st.is_favorite("old-id"));
+        assert!(st.is_favorite("new-id"));
+        let s = st.get_settings();
+        assert_eq!(s.device_nicknames.get("new-id").map(String::as_str), Some("GM-xiaomi"));
     }
 }

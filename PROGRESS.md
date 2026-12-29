@@ -469,3 +469,15 @@
   - **Desktop**: Added **Delete Device** to the sidebar device right-click context menu with confirmation dialog (`deleteDeviceAccount`).
   - **Android**: Added **Delete Device** confirmation dialogs (`DeleteDeviceConfirmDialog`) in the Chat overflow menu, Messages list long-press, and Nearby device cards.
   - **Complete Data & State Cleanup**: Deletes the peer row, all messages and file transfer records for that peer, custom nicknames, favorite/blocked flags, and matching manual IP entries, while suppressing passive LAN heartbeat re-discovery until explicit Rescan, manual IP connect, or an incoming message/transfer.
+
+---
+
+## Phase 21 (v1.0.3): Persistent Android Device ID, Duplicate Peer Consolidation, Discovery Reliability & Unified Phone/PC UI (Completed)
+
+### What Works
+- **Permanent Android Device Identity & Atomic Storage**: Derived deterministic UUID from `Settings.Secure.ANDROID_ID` (with `SharedPreferences` fallback) and switched both Android `XentStore` JSON files and Rust `settings.json` writes to atomic temp-file replacement so restarts, updates, or MIUI kills never regenerate random device IDs.
+- **Automatic Stale-Duplicate Peer Consolidation (`db.rs`, `discovery.rs`, `settings.rs`, `XentStore.kt`)**: When a live device connects whose offline predecessor shares its alias/device-type/OS or IP/port/device-type/OS, saved messages, transfers, favorite flags, and nicknames automatically migrate to the active device ID and the stale offline duplicate is cleaned up.
+- **Reliable LAN Discovery Across Routers & Wi-Fi Reconnects**:
+  - **Desktop (`discovery.rs`)**: Removed the `peers.is_empty()` guard in `run_subnet_scanner`, added periodic known-peer probing (`probe_known_peers_once`), full `/24` LAN probing (`probe_subnets_once`) even when other devices are online, and adapter-change re-probing.
+  - **Android (`XentEngine.kt`)**: Fixed `startUdpListener` so Wi-Fi toggles/drops automatically rebind multicast sockets instead of exiting, added multi-subnet scanning across all active private IPv4 interfaces, and added startup + periodic known-peer/subnet probing.
+- **Unified Phone & PC UI (`XentApp.kt`)**: Replaced Android's 4-tab layout with the same single-screen Device list architecture as Desktop (Xent + version header, `DEVICES · N ONLINE` toolbar with Rescan and `+` Connect IP, Search, clean colored-avatar rows with status dots, unread badges, inline favorite stars, long-press context menu, and bottom My Profile / Presence / Theme / Settings footer).

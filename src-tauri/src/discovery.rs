@@ -220,7 +220,7 @@ impl DiscoveryManager {
         }
 
         if let Some(ref db) = self.db {
-            let _ = db.upsert_peer(&KnownPeer {
+            let known_entry = KnownPeer {
                 device_id: peer.device_id.clone(),
                 alias: peer.alias.clone(),
                 device_type: peer.device_type.clone(),
@@ -229,7 +229,37 @@ impl DiscoveryManager {
                 port: peer.port,
                 fingerprint: peer.fingerprint.clone(),
                 last_seen: peer.last_seen,
-            });
+            };
+
+            let live_ids: Vec<String> = self.peers.read().unwrap().keys().cloned().collect();
+            if let Ok(dups) = db.find_duplicate_offline_peers(&known_entry, &live_ids) {
+                for old in dups {
+                    let is_old_blocked = self
+                        .settings_state
+                        .as_ref()
+                        .map_or(false, |st| st.is_blocked(&old.device_id));
+                    if is_old_blocked {
+                        continue;
+                    }
+                    let _ = db.migrate_peer_id(&old.device_id, &peer.device_id);
+                    if let Some(ref st) = self.settings_state {
+                        let _ = st.migrate_device_metadata(&old.device_id, &peer.device_id);
+                    }
+                    if let Some(ref handle) = self.app_handle {
+                        let updated_settings = self.settings_state.as_ref().map(|st| st.get_settings());
+                        let _ = handle.emit(
+                            "peers_migrated",
+                            serde_json::json!({
+                                "old_id": old.device_id,
+                                "new_id": peer.device_id,
+                                "settings": updated_settings
+                            }),
+                        );
+                    }
+                }
+            }
+
+            let _ = db.upsert_peer(&known_entry);
         }
 
         let mut changed = false;
@@ -366,11 +396,12 @@ impl DiscoveryManager {
         self.suppressed_peers.write().unwrap().remove(device_id);
     }
 
-    /// Trigger an immediate rescan across multicast, loopback local instances, and manual peers.
+    /// Trigger an immediate rescan across multicast, loopback local instances, manual peers, known peers, and LAN subnets.
     pub async fn rescan(&self) {
         self.suppressed_peers.write().unwrap().clear();
         self.send_multicast_announce("announce").await;
         self.probe_loopback_instances().await;
+        self.probe_known_peers_once().await;
         let client = shared_probe_client();
         if let Some(ref st) = self.settings_state {
             for target in st.get_settings().manual_peers {
@@ -383,6 +414,7 @@ impl DiscoveryManager {
                 }
             }
         }
+        self.probe_subnets_once().await;
     }
 
     /// Probe common Xent ports on 127.0.0.1 so two instances on the same PC always discover
@@ -457,82 +489,136 @@ impl DiscoveryManager {
         }
     }
 
-    async fn run_subnet_scanner(self: Arc<Self>) {
-        // Quick initial check for co-located instances on loopback
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        self.probe_loopback_instances().await;
+    async fn probe_known_peers_once(&self) {
+        let Some(ref db) = self.db else {
+            return;
+        };
+        let Ok(known) = db.get_known_peers() else {
+            return;
+        };
+        let live_ids: Vec<String> = self.peers.read().unwrap().keys().cloned().collect();
+        let client = shared_probe_client();
+        let mut handles = Vec::new();
+        for kp in known {
+            if kp.device_id == self.settings.device_id
+                || kp.ip.is_empty()
+                || live_ids.contains(&kp.device_id)
+                || self.suppressed_peers.read().unwrap().contains(&kp.device_id)
+            {
+                continue;
+            }
+            if self
+                .settings_state
+                .as_ref()
+                .map_or(false, |st| st.is_blocked(&kp.device_id))
+            {
+                continue;
+            }
+            let c = client.clone();
+            let my_id = self.settings.device_id.clone();
+            let ip = kp.ip.clone();
+            let port = if kp.port == 0 { 53317 } else { kp.port };
+            handles.push(tokio::spawn(async move {
+                if let Some(peer) = Self::probe_peer(&c, &ip, port, &my_id).await {
+                    Some((peer, ip, port))
+                } else {
+                    None
+                }
+            }));
+        }
+        for h in handles {
+            if let Ok(Some((peer, ip, port))) = h.await {
+                if self.register_or_update_peer(peer) {
+                    self.send_hello(&ip, port).await;
+                }
+            }
+        }
+    }
 
-        tokio::time::sleep(Duration::from_secs(4)).await;
+    async fn probe_subnets_once(&self) {
         let client = match reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
-            .timeout(Duration::from_millis(400))
+            .timeout(Duration::from_millis(380))
             .build()
         {
             Ok(c) => c,
             Err(_) => return,
         };
 
+        let online_ips: HashSet<(String, u16)> = self
+            .peers
+            .read()
+            .unwrap()
+            .values()
+            .map(|p| (p.ip.clone(), p.port))
+            .collect();
+
+        let addrs = Self::local_v4_addrs();
+        let my_id = self.settings.device_id.clone();
+        let my_port = self.settings.port;
+        let sem = Arc::new(tokio::sync::Semaphore::new(64));
+        let mut handles = Vec::new();
+
+        for local_ip in addrs {
+            let octets = local_ip.octets();
+            let prefix = format!("{}.{}.{}", octets[0], octets[1], octets[2]);
+            for i in 1..255 {
+                let target_ip = format!("{}.{}", prefix, i);
+                if target_ip == local_ip.to_string() {
+                    continue;
+                }
+                let ports_to_probe: Vec<u16> = if my_port == 53317 {
+                    vec![53317]
+                } else {
+                    vec![my_port, 53317]
+                };
+                for port in ports_to_probe {
+                    if online_ips.contains(&(target_ip.clone(), port)) {
+                        continue;
+                    }
+                    let Ok(permit) = sem.clone().acquire_owned().await else {
+                        break;
+                    };
+                    let c = client.clone();
+                    let ip_clone = target_ip.clone();
+                    let id_clone = my_id.clone();
+                    handles.push(tokio::spawn(async move {
+                        let _permit = permit;
+                        Self::probe_peer(&c, &ip_clone, port, &id_clone)
+                            .await
+                            .map(|p| (p, ip_clone, port))
+                    }));
+                }
+            }
+        }
+
+        for h in handles {
+            if let Ok(Some((peer, ip, port))) = h.await {
+                if self.register_or_update_peer(peer) {
+                    self.send_hello(&ip, port).await;
+                }
+            }
+        }
+    }
+
+    async fn run_subnet_scanner(self: Arc<Self>) {
+        // Quick initial discovery: loopback, known peers, and LAN /24 subnets.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        self.probe_loopback_instances().await;
+        self.probe_known_peers_once().await;
+        self.probe_subnets_once().await;
+
+        let mut tick: u32 = 0;
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             interval.tick().await;
-
-            // Always probe local loopback ports periodically in case another instance started
+            tick = tick.wrapping_add(1);
             self.probe_loopback_instances().await;
-
-            if !self.peers.read().unwrap().is_empty() {
-                continue;
-            }
-
-            let addrs = Self::local_v4_addrs();
-            let my_id = self.settings.device_id.clone();
-            let my_port = self.settings.port;
-
-            for local_ip in addrs {
-                let octets = local_ip.octets();
-                let prefix = format!("{}.{}.{}", octets[0], octets[1], octets[2]);
-
-                let sem = Arc::new(tokio::sync::Semaphore::new(64));
-                let mut handles = Vec::new();
-
-                for i in 1..255 {
-                    let target_ip = format!("{}.{}", prefix, i);
-                    if target_ip == local_ip.to_string() {
-                        continue;
-                    }
-
-                    let ports_to_probe: Vec<u16> = if my_port == 53317 {
-                        vec![53317]
-                    } else {
-                        vec![my_port, 53317]
-                    };
-
-                    for port in ports_to_probe {
-                        let permit = match sem.clone().acquire_owned().await {
-                            Ok(p) => p,
-                            Err(_) => break,
-                        };
-                        let c = client.clone();
-                        let ip_clone = target_ip.clone();
-                        let id_clone = my_id.clone();
-                        let mgr = Arc::clone(&self);
-
-                        handles.push(tokio::spawn(async move {
-                            let _permit = permit;
-                            if let Some(peer) = Self::probe_peer(&c, &ip_clone, port, &id_clone).await {
-                                mgr.register_or_update_peer(peer);
-                                mgr.send_hello(&ip_clone, port).await;
-                            }
-                        }));
-                    }
-                }
-
-                for h in handles {
-                    let _ = h.await;
-                }
-
-                if !self.peers.read().unwrap().is_empty() {
-                    break;
-                }
+            self.probe_known_peers_once().await;
+            // Periodically sweep the LAN subnet even when other peers are already online
+            // so devices on Wi-Fi routers that drop UDP multicast are still discovered reliably.
+            if tick % 3 == 0 {
+                self.probe_subnets_once().await;
             }
         }
     }
@@ -573,6 +659,7 @@ impl DiscoveryManager {
                 println!("[Discovery] Network adapters changed: {:?} -> {:?}", last_addrs, current);
                 last_addrs = current;
                 self.send_multicast_announce("announce").await;
+                self.probe_known_peers_once().await;
             }
         }
     }

@@ -10,7 +10,8 @@ import java.util.UUID
 
 class XentStore(
     val dataDir: File,
-    defaultAlias: String
+    defaultAlias: String,
+    stableDeviceId: String? = null
 ) {
     private val lock = Any()
     private val settingsFile = File(dataDir, "settings.json")
@@ -45,15 +46,20 @@ class XentStore(
 
     init {
         dataDir.mkdirs()
-        val freshId = UUID.randomUUID().toString()
-        _settingsVal = if (settingsFile.exists()) {
+        val fallbackId = stableDeviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val loaded = if (settingsFile.exists()) {
             runCatching {
-                XentSettings.fromJson(JSONObject(settingsFile.readText()), freshId, defaultAlias)
+                XentSettings.fromJson(JSONObject(settingsFile.readText()), fallbackId, defaultAlias)
             }.getOrElse {
-                XentSettings(deviceId = freshId, alias = defaultAlias)
+                XentSettings(deviceId = fallbackId, alias = defaultAlias)
             }
         } else {
-            XentSettings(deviceId = freshId, alias = defaultAlias)
+            XentSettings(deviceId = fallbackId, alias = defaultAlias)
+        }
+        _settingsVal = if (!stableDeviceId.isNullOrBlank()) {
+            loaded.copy(deviceId = stableDeviceId)
+        } else {
+            loaded
         }
         saveSettingsLocked()
 
@@ -143,9 +149,96 @@ class XentStore(
             os = peer.os ?: prev?.os,
             fingerprint = peer.fingerprint.ifBlank { prev?.fingerprint ?: "" }
         )
+        if (merged.online) {
+            migrateStaleDuplicatePeersLocked(merged)
+        }
         peersMap[peer.deviceId] = merged
         savePeersLocked()
         emitPeersLocked()
+    }
+
+    private fun migrateStaleDuplicatePeersLocked(newPeer: PeerInfo) {
+        val newAlias = newPeer.alias.trim()
+        val hasDistinctAlias = newAlias.isNotEmpty() && !newAlias.equals("Device", ignoreCase = true)
+        val hasRealIp = newPeer.ip.isNotBlank() && newPeer.ip != "127.0.0.1"
+        val newOs = newPeer.os.orEmpty()
+
+        val dupIds = peersMap.values
+            .filter { old ->
+                old.deviceId != newPeer.deviceId &&
+                    !old.online &&
+                    !_settingsVal.blockedPeers.contains(old.deviceId) &&
+                    run {
+                        val sameType = old.deviceType.equals(newPeer.deviceType, ignoreCase = true)
+                        val oldOs = old.os.orEmpty()
+                        val osCompatible = oldOs.isBlank() || newOs.isBlank() || oldOs.equals(newOs, ignoreCase = true)
+                        val sameAlias = hasDistinctAlias && sameType && osCompatible &&
+                            old.alias.trim().equals(newAlias, ignoreCase = true)
+                        val sameEndpoint = hasRealIp && sameType && newOs.isNotBlank() &&
+                            oldOs.equals(newOs, ignoreCase = true) &&
+                            old.ip == newPeer.ip && old.port == newPeer.port
+                        sameAlias || sameEndpoint
+                    }
+            }
+            .map { it.deviceId }
+
+        if (dupIds.isEmpty()) return
+
+        var settingsChanged = false
+        var messagesChanged = false
+        var transfersChanged = false
+        var nextFavs = _settingsVal.favoritePeers.toMutableList()
+        val nextNicks = _settingsVal.peerNicknames.toMutableMap()
+
+        for (oldId in dupIds) {
+            peersMap.remove(oldId)
+            for (i in messagesList.indices) {
+                val m = messagesList[i]
+                if (m.threadPeerId == oldId) {
+                    messagesList[i] = m.copy(
+                        threadPeerId = newPeer.deviceId,
+                        senderId = if (m.senderId == oldId) newPeer.deviceId else m.senderId,
+                        receiverId = if (m.receiverId == oldId) newPeer.deviceId else m.receiverId
+                    )
+                    messagesChanged = true
+                }
+            }
+            for ((tid, item) in transfersMap.entries.toList()) {
+                if (item.senderId == oldId || item.receiverId == oldId) {
+                    transfersMap[tid] = item.copy(
+                        senderId = if (item.senderId == oldId) newPeer.deviceId else item.senderId,
+                        receiverId = if (item.receiverId == oldId) newPeer.deviceId else item.receiverId
+                    )
+                    transfersChanged = true
+                }
+            }
+            if (nextFavs.remove(oldId)) {
+                if (!nextFavs.contains(newPeer.deviceId)) nextFavs.add(newPeer.deviceId)
+                settingsChanged = true
+            }
+            val oldNick = nextNicks.remove(oldId)
+            if (!oldNick.isNullOrBlank()) {
+                if (!nextNicks.containsKey(newPeer.deviceId)) nextNicks[newPeer.deviceId] = oldNick
+                settingsChanged = true
+            }
+        }
+
+        if (messagesChanged) {
+            saveMessagesLocked()
+            emitMessagesLocked()
+        }
+        if (transfersChanged) {
+            saveTransfersLocked()
+            emitTransfersLocked()
+        }
+        if (settingsChanged) {
+            _settingsVal = _settingsVal.copy(
+                favoritePeers = nextFavs,
+                peerNicknames = nextNicks
+            )
+            saveSettingsLocked()
+            _settingsFlow.value = _settingsVal
+        }
     }
 
     fun unsuppressPeer(deviceId: String) = synchronized(lock) {
@@ -407,31 +500,37 @@ class XentStore(
         _transfersFlow.value = transfersMap.values.sortedByDescending { it.createdAt }
     }
 
+    private fun atomicWriteText(target: File, content: String) {
+        runCatching {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content)
+                tmp.delete()
+            }
+        }
+    }
+
     private fun saveSettingsLocked() {
-        runCatching { settingsFile.writeText(_settingsVal.toJson().toString(2)) }
+        atomicWriteText(settingsFile, _settingsVal.toJson().toString(2))
     }
 
     private fun savePeersLocked() {
-        runCatching {
-            val arr = JSONArray()
-            peersMap.values.forEach { arr.put(it.toJson()) }
-            peersFile.writeText(arr.toString())
-        }
+        val arr = JSONArray()
+        peersMap.values.forEach { arr.put(it.toJson()) }
+        atomicWriteText(peersFile, arr.toString())
     }
 
     private fun saveMessagesLocked() {
-        runCatching {
-            val arr = JSONArray()
-            messagesList.takeLast(2000).forEach { arr.put(it.toJson()) }
-            messagesFile.writeText(arr.toString())
-        }
+        val arr = JSONArray()
+        messagesList.takeLast(2000).forEach { arr.put(it.toJson()) }
+        atomicWriteText(messagesFile, arr.toString())
     }
 
     private fun saveTransfersLocked() {
-        runCatching {
-            val arr = JSONArray()
-            transfersMap.values.take(300).forEach { arr.put(it.toJson()) }
-            transfersFile.writeText(arr.toString())
-        }
+        val arr = JSONArray()
+        transfersMap.values.take(300).forEach { arr.put(it.toJson()) }
+        atomicWriteText(transfersFile, arr.toString())
     }
 }

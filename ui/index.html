@@ -1050,7 +1050,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="brand-wrapper" id="brand-logo-btn" title="About Xent">
         <img src="./app-icon.png" class="brand-logo" alt="Xent">
         <span class="brand-title">Xent</span>
-        <span class="brand-version" id="brand-version-tag">v1.0.2</span>
+        <span class="brand-version" id="brand-version-tag">v1.0.3</span>
       </div>
       <button class="btn-icon" id="btn-collapse-sidebar" title="Collapse sidebar">
         <i class="ti ti-layout-sidebar-left-collapse"></i>
@@ -1430,7 +1430,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
       <div class="settings-pane" id="pane-about">
         <div style="text-align:center;padding:10px 0">
           <img src="./app-icon.png" width="64" height="64" style="border-radius:14px;box-shadow:var(--shadow-md);display:inline-block" alt="Xent">
-          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.2</span></h2>
+          <h2 style="font-size:18px;font-weight:700;margin-top:8px">Xent <span id="about-ver-text" style="font-size:12px;font-weight:600;color:var(--text-secondary)">v1.0.3</span></h2>
           <p style="font-size:12px;color:var(--text-secondary)">Fast, local-network messaging and file sharing.</p>
         </div>
 
@@ -4093,6 +4093,21 @@ if (window.__TAURI__ && window.__TAURI__.core) {
 
     window.__TAURI__.event.listen('presence_changed', function(ev) {
       if (ev.payload) updateMyPresenceUI(ev.payload);
+    });
+
+    window.__TAURI__.event.listen('peers_migrated', function(ev) {
+      var p = ev.payload;
+      if (!p || !p.old_id || !p.new_id) return;
+      delete peersMap[p.old_id];
+      delete knownPeersMap[p.old_id];
+      if (unreadCounts[p.old_id]) {
+        unreadCounts[p.new_id] = (unreadCounts[p.new_id] || 0) + unreadCounts[p.old_id];
+        delete unreadCounts[p.old_id];
+      }
+      if (p.settings) mySettings = p.settings;
+      if (activePeerId === p.old_id) activePeerId = p.new_id;
+      renderSidebarSublist();
+      renderSettingsDevicesTab();
     });
 
     window.__TAURI__.event.listen('new_message', function(ev) {

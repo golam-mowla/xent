@@ -232,4 +232,76 @@ class XentProtocolTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun stableDeviceIdAndDuplicateOfflinePeerConsolidationWork() {
+        val dir = Files.createTempDirectory("xent_stable_dup").toFile()
+        try {
+            val store1 = XentStore(dir, "Phone", stableDeviceId = "fixed-android-id-123")
+            assertEquals("fixed-android-id-123", store1.getSettings().deviceId)
+
+            // Re-opening store preserves stableDeviceId even if settings had another ID
+            val store2 = XentStore(dir, "Phone", stableDeviceId = "fixed-android-id-123")
+            assertEquals("fixed-android-id-123", store2.getSettings().deviceId)
+
+            // Seed an offline duplicate entry from "yesterday"
+            store2.upsertPeer(
+                PeerInfo(
+                    deviceId = "old-pc-id",
+                    alias = "GM-zbook",
+                    deviceType = "desktop",
+                    os = "windows",
+                    ip = "192.168.0.112",
+                    port = 53317,
+                    online = false,
+                    lastSeenMs = 1000L
+                )
+            )
+            store2.updateSettings { s ->
+                s.copy(
+                    favoritePeers = listOf("old-pc-id"),
+                    peerNicknames = mapOf("old-pc-id" to "Work Laptop")
+                )
+            }
+            store2.saveIncomingMessage(
+                ChatMessage(
+                    id = "m-old",
+                    threadPeerId = "old-pc-id",
+                    senderId = "old-pc-id",
+                    senderName = "GM-zbook",
+                    receiverId = "fixed-android-id-123",
+                    receiverName = "Phone",
+                    content = "from yesterday",
+                    status = "delivered",
+                    createdAt = 1000L,
+                    isIncoming = true,
+                    isRead = true
+                )
+            )
+
+            // Same device comes online today with a new ID
+            store2.upsertPeer(
+                PeerInfo(
+                    deviceId = "new-pc-id",
+                    alias = "GM-zbook",
+                    deviceType = "desktop",
+                    os = "windows",
+                    ip = "192.168.0.115",
+                    port = 53317,
+                    online = true,
+                    lastSeenMs = 2000L
+                )
+            )
+
+            val peers = store2.getPeers()
+            assertEquals(1, peers.size)
+            assertEquals("new-pc-id", peers.first().deviceId)
+            assertTrue(store2.getSettings().favoritePeers.contains("new-pc-id"))
+            assertFalse(store2.getSettings().favoritePeers.contains("old-pc-id"))
+            assertEquals("Work Laptop", store2.getSettings().peerNicknames["new-pc-id"])
+            assertEquals("new-pc-id", store2.getMessages().first { it.id == "m-old" }.threadPeerId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

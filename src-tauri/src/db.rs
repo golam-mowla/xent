@@ -546,6 +546,60 @@ impl Database {
         Ok(())
     }
 
+    /// Find offline saved peers that match an incoming live peer's identity (same alias+type+os or same IP+port+type+os).
+    pub fn find_duplicate_offline_peers(
+        &self,
+        peer: &KnownPeer,
+        live_peer_ids: &[String],
+    ) -> Result<Vec<KnownPeer>, rusqlite::Error> {
+        let known = self.get_known_peers()?;
+        let new_alias = peer.alias.trim();
+        let has_distinct_alias = !new_alias.is_empty() && !new_alias.eq_ignore_ascii_case("Device");
+        let has_real_ip = !peer.ip.is_empty() && peer.ip != "127.0.0.1";
+
+        Ok(known
+            .into_iter()
+            .filter(|old| {
+                if old.device_id == peer.device_id || live_peer_ids.contains(&old.device_id) {
+                    return false;
+                }
+                let same_type = old.device_type.eq_ignore_ascii_case(&peer.device_type);
+                let os_compatible = old.os.is_empty()
+                    || peer.os.is_empty()
+                    || old.os.eq_ignore_ascii_case(&peer.os);
+                let same_alias = has_distinct_alias
+                    && same_type
+                    && os_compatible
+                    && old.alias.trim().eq_ignore_ascii_case(new_alias);
+                let same_endpoint = has_real_ip
+                    && same_type
+                    && !peer.os.is_empty()
+                    && old.os.eq_ignore_ascii_case(&peer.os)
+                    && old.ip == peer.ip
+                    && old.port == peer.port;
+                same_alias || same_endpoint
+            })
+            .collect())
+    }
+
+    /// Merge an old duplicate peer's messages and transfer history into `new_peer_id`, then delete the stale peer row.
+    pub fn migrate_peer_id(&self, old_peer_id: &str, new_peer_id: &str) -> Result<(), rusqlite::Error> {
+        if old_peer_id == new_peer_id {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE messages SET thread_peer_id = ?1 WHERE thread_peer_id = ?2",
+            params![new_peer_id, old_peer_id],
+        )?;
+        conn.execute(
+            "UPDATE transfers SET peer_id = ?1 WHERE peer_id = ?2",
+            params![new_peer_id, old_peer_id],
+        )?;
+        conn.execute("DELETE FROM peers WHERE device_id = ?1", params![old_peer_id])?;
+        Ok(())
+    }
+
     /// Delete all transfer history records.
     pub fn clear_all_transfers(&self) -> Result<(), rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
@@ -732,6 +786,63 @@ mod tests {
         let transfers = db.get_transfers(50).unwrap();
         assert_eq!(transfers.len(), 1);
         assert_eq!(transfers[0].peer_id, "peer2");
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn duplicate_offline_peer_detection_and_migration() {
+        let tmp = std::env::temp_dir().join(format!("xent_db_dup_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open_path(&tmp).unwrap();
+        db.upsert_peer(&KnownPeer {
+            device_id: "old-phone-id".into(),
+            alias: "2109119DG".into(),
+            device_type: "mobile".into(),
+            os: "android".into(),
+            ip: "192.168.0.105".into(),
+            port: 53317,
+            fingerprint: String::new(),
+            last_seen: 1000,
+        })
+        .unwrap();
+        db.save_message(&ChatMessage {
+            id: "m1".into(),
+            thread_peer_id: "old-phone-id".into(),
+            sender_id: "old-phone-id".into(),
+            sender_name: "2109119DG".into(),
+            receiver_id: "me".into(),
+            receiver_name: "Me".into(),
+            content: "yesterday".into(),
+            status: "delivered".into(),
+            created_at: 1000,
+            is_incoming: true,
+            is_read: true,
+            quote: None,
+            is_edited: false,
+            is_deleted: false,
+            reactions: None,
+        })
+        .unwrap();
+
+        let new_peer = KnownPeer {
+            device_id: "new-phone-id".into(),
+            alias: "2109119DG".into(),
+            device_type: "mobile".into(),
+            os: "android".into(),
+            ip: "192.168.0.120".into(),
+            port: 53317,
+            fingerprint: String::new(),
+            last_seen: 2000,
+        };
+        let dups = db.find_duplicate_offline_peers(&new_peer, &[]).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].device_id, "old-phone-id");
+
+        db.migrate_peer_id("old-phone-id", "new-phone-id").unwrap();
+        db.upsert_peer(&new_peer).unwrap();
+        let peers = db.get_known_peers().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].device_id, "new-phone-id");
+        assert_eq!(db.get_messages("new-phone-id", 10).unwrap().len(), 1);
         let _ = fs::remove_file(tmp);
     }
 }
